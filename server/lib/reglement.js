@@ -5,7 +5,7 @@ import {
 } from './paiement.js';
 import { encaisserCommande, encaisserTablee } from './encaissement.js';
 import { additionDeTablee } from './tablees.js';
-import { aujourdHui, heureParis, libelleJourCourt } from './jours.js';
+import { aujourdHui, creneauPasse, jourVoisin, libelleJourCourt } from './jours.js';
 
 /** Le règlement : ce qui relie une intention de paiement Stripe à une
  *  commande ou à une addition, et ce qui se passe quand elle aboutit.
@@ -566,26 +566,19 @@ async function clorePaiement(paiement, motif) {
   return { paiement: await une(`SELECT * FROM paiements WHERE id = $1`, [p.id]), empreinteRendue: false };
 }
 
-/** La fin du service du midi. Le restaurant sert en continu : aucun horaire
- *  enregistré ne sépare le midi du soir, c'est donc ici que ça se décide. */
-export const FIN_DU_MIDI = '15:00';
+/** Le client peut annuler jusqu'à ce nombre d'heures avant son retrait.
+ *  Au-delà, la cuisine est engagée et la commande est due. */
+export const HEURES_ANNULATION = 2;
 
-/** Jusqu'à quand le client peut annuler : jusqu'à la fin de la
- *  demi-journée qui précède celle du retrait.
- *   — retrait le soir : le jour même, à la fin du service du midi ;
- *   — retrait le midi : la veille au soir, à minuit.
- *  Une fois dans la tranche du retrait, la cuisine est engagée et la
- *  commande est due. Rend l'instant à partir duquel c'est trop tard. */
-export function limiteAnnulation({ date, heure }) {
-  return heure >= FIN_DU_MIDI ? `${date} ${FIN_DU_MIDI}` : `${date} 00:00`;
-}
-
-/** La même limite, dite au client. `null` si elle est déjà passée. */
-export function limiteAnnulationLisible(commande, instant = new Date()) {
-  if (`${aujourdHui(instant)} ${heureParis(instant)}` >= limiteAnnulation(commande)) return null;
-  return commande.heure >= FIN_DU_MIDI
-    ? `${commande.date === aujourdHui(instant) ? "aujourd'hui" : `le ${libelleJourCourt(commande.date)}`} à ${FIN_DU_MIDI.replace(':', 'h')}`
-    : 'la veille du retrait à minuit';
+/** Jusqu'à quand le client peut annuler, dit en clair (« aujourd'hui à
+ *  18h00 »). `null` si c'est trop tard. */
+export function limiteAnnulationLisible({ date, heure }, instant = new Date()) {
+  if (creneauPasse(date, heure, instant, HEURES_ANNULATION * 60)) return null;
+  const [h, m] = heure.split(':');
+  const avant = Number(h) - HEURES_ANNULATION;
+  const jour = avant < 0 ? jourVoisin(date, -1) : date;
+  const libelle = jour === aujourdHui(instant) ? "aujourd'hui" : `le ${libelleJourCourt(jour)}`;
+  return `${libelle} à ${String((avant + 24) % 24).padStart(2, '0')}h${m}`;
 }
 
 /** Une commande jamais payée ('a_payer') n'a rien engagé : le client peut
