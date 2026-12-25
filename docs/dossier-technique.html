@@ -541,8 +541,8 @@ server/views/*.ejs    gabarits</code></pre>
          servie.</p>
       <p>Annuler une commande payée, c'est la rembourser
          (<code>rembourserCommande()</code>, statut <code>rembourse</code>). Le client ne
-         le peut que jusqu'à la demi-journée précédant le retrait
-         (<code>limiteAnnulation()</code>, coupure à <code>FIN_DU_MIDI</code>).</p>
+         le peut que jusqu'à deux heures avant le retrait
+         (<code>annulableParClient()</code>, <code>HEURES_ANNULATION</code>).</p>
       <p>Le mode <code>empreinte</code> (capture manuelle) ne sert plus qu'à dénouer les
          paiements pris avant ce choix.</p>
 

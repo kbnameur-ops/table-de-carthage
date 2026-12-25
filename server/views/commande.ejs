@@ -6,8 +6,7 @@
     <p class="lead">Composez votre commande, choisissez une heure de retrait. <%= paiementEnLigne ? 'Le paiement se fait en ligne, à la commande.' : 'Le paiement se fait sur place, au retrait.' %></p>
     <% if (paiementEnLigne) { %>
       <p class="aide">
-        Annulation possible jusqu'à 15h le jour même pour un retrait à partir de 15h,
-        ou jusqu'à la veille minuit pour un retrait avant 15h. Frais d'annulation :
+        Annulation possible jusqu'à 2 h avant l'heure de retrait. Frais d'annulation :
         3 % du montant, minimum 0,50 €. Passé ce délai, la commande est due.
       </p>
     <% } %>

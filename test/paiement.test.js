@@ -367,21 +367,22 @@ test('une empreinte restée ouverte est remplacée par un débit immédiat', asy
   assert.equal(p.statut, 'echoue');
 });
 
-test('on annule jusqu\'à la fin de la demi-journée qui précède le retrait', () => {
+test('on annule jusqu\'à 2 h avant le retrait', () => {
   // Heures données en UTC, l'hiver : Paris a une heure de plus.
-  const soir = { statut: 'en_attente', date: '2026-12-10', heure: '20:00' };
-  const midi = { statut: 'en_attente', date: '2026-12-10', heure: '12:30' };
+  const cmd = { statut: 'en_attente', date: '2026-12-10', heure: '15:30' };
   const peut = (c, instant) => reg.annulableParClient(c, new Date(instant));
 
-  assert.equal(peut(soir, '2026-12-09T20:00:00Z'), true, 'pour le soir, la veille');
-  assert.equal(peut(soir, '2026-12-10T09:00:00Z'), true, 'pour le soir, le matin même');
-  assert.equal(peut(soir, '2026-12-10T13:59:00Z'), true, '14:59 à Paris');
-  assert.equal(peut(soir, '2026-12-10T14:00:00Z'), false, '15:00 à Paris : trop tard');
-  assert.equal(peut(midi, '2026-12-09T22:59:00Z'), true, 'pour le midi, la veille à 23:59');
-  assert.equal(peut(midi, '2026-12-09T23:00:00Z'), false, 'pour le midi, minuit passé');
-  assert.equal(peut(soir, '2026-12-12T09:00:00Z'), false, 'retrait passé');
-  assert.equal(peut({ ...soir, statut: 'a_payer' }, '2026-12-10T18:00:00Z'), true, 'jamais payée');
-  assert.equal(peut({ ...soir, statut: 'encaissee' }, '2026-12-09T09:00:00Z'), false);
+  assert.equal(peut(cmd, '2026-12-09T20:00:00Z'), true, 'la veille');
+  assert.equal(peut(cmd, '2026-12-10T12:30:00Z'), true, '13:30 à Paris : pile 2 h avant');
+  assert.equal(peut(cmd, '2026-12-10T12:31:00Z'), false, '13:31 : trop tard');
+  assert.equal(peut(cmd, '2026-12-10T13:50:00Z'), false, '14:50 pour 15:30');
+  assert.equal(peut(cmd, '2026-12-12T09:00:00Z'), false, 'retrait passé');
+  assert.equal(peut({ ...cmd, statut: 'a_payer' }, '2026-12-10T18:00:00Z'), true, 'jamais payée');
+  assert.equal(peut({ ...cmd, statut: 'encaissee' }, '2026-12-09T09:00:00Z'), false);
+
+  const dit = (c, i) => reg.limiteAnnulationLisible(c, new Date(i));
+  assert.equal(dit(cmd, '2026-12-10T09:00:00Z'), "aujourd'hui à 13h30");
+  assert.match(dit({ date: '2026-12-10', heure: '01:15' }, '2026-12-08T09:00:00Z'), /9 déc.* à 23h15/);
 });
 
 test('les frais d\'annulation : 3 %, au moins 0,50 €, jamais plus que le montant', () => {
