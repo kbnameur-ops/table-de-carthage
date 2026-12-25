@@ -11,14 +11,14 @@ import {
 } from '../lib/paiement.js';
 import {
   ouvrirPaiementCommande, ouvrirPaiementTablee, paiementVivantCommande,
-  marquerAutorise, marquerEchoue, marquerPayeEtEncaisser, evenementDejaVu,
-  choisirEnregistrementCarte, reconcilierPaiement,
+  marquerAutorise, marquerEchoue, marquerPaye, noterRefus, evenementDejaVu, oublierEvenement,
+  choisirEnregistrementCarte, reconcilierPaiement, limiteAnnulationLisible, fraisAnnulation,
 } from '../lib/reglement.js';
 
 /** Le paiement en ligne, côté écrans.
  *
  *  Deux entrées distinctes, pour deux gestes différents :
- *   — le tunnel à emporter, où l'empreinte est exigée avant que la
+ *   — le tunnel à emporter, où la carte est débitée avant que la
  *     commande ne parte en cuisine ;
  *   — l'espace client, où l'on règle une commande déjà passée ou
  *     l'addition de la table où l'on est installé.
@@ -61,17 +61,16 @@ paiementWebhookRouter.post(
 
       const intention = evenement.data.object;
       switch (evenement.type) {
-        // L'empreinte est posée : argent bloqué, rien de débité.
+        // Ancienne empreinte, ouverte avant le passage au débit immédiat.
         case 'payment_intent.amount_capturable_updated':
           await surAutorisation(intention.id);
           break;
-        // Débit immédiat abouti (règlement depuis l'espace client), ou
-        // capture d'une empreinte confirmée par Stripe.
+        // Débit abouti.
         case 'payment_intent.succeeded':
           await surPaiement(intention.id);
           break;
         case 'payment_intent.payment_failed':
-          await marquerEchoue(intention.id, intention.last_payment_error?.message || 'refusé');
+          await noterRefus(intention.id, intention.last_payment_error?.message || 'refusé');
           break;
         case 'payment_intent.canceled':
           await marquerEchoue(intention.id, 'annulé');
@@ -79,8 +78,9 @@ paiementWebhookRouter.post(
       }
       res.json({ recu: true });
     } catch (err) {
-      // 500 : Stripe réessaiera, et l'événement n'ayant pas été marqué vu
-      // en cas d'échec avant traitement, la reprise est sans danger.
+      // 500 : Stripe réessaiera. L'événement est oublié pour que cette
+      // reprise soit traitée, et non prise pour un doublon.
+      await oublierEvenement(evenement.id).catch(() => {});
       console.error('Webhook Stripe — traitement en échec :', err);
       res.status(500).send('traitement en échec');
     }
@@ -89,10 +89,10 @@ paiementWebhookRouter.post(
 
 /** Prévenir le salon : extrait des gestionnaires de webhook pour que la
  *  réconciliation au retour du navigateur prévienne exactement de la même
- *  façon. Une empreinte découverte par l'un ou par l'autre doit apparaître
+ *  façon. Un paiement découvert par l'un ou par l'autre doit apparaître
  *  au salon à l'identique — sinon le restaurant ne voit la commande que
  *  dans un cas sur deux. */
-async function prevenirDuneEmpreinte(paiement) {
+async function prevenirDuneCommandePayee(paiement) {
   if (!paiement?.commande_id) return;
   const c = await une(
     `SELECT c.reference, c.date, c.heure, c.total_cents, cl.prenom, cl.nom, cl.email, cl.telephone_saisi
@@ -100,8 +100,9 @@ async function prevenirDuneEmpreinte(paiement) {
     [paiement.commande_id]
   );
   if (!c) return;
+  const debite = paiement.statut === 'capture';
   const titreNotif = `Commande payée — ${euros(c.total_cents)}`;
-  const detailNotif = `${c.prenom} ${c.nom} · empreinte prise · retrait ${c.date} ${c.heure} · ${c.telephone_saisi}`;
+  const detailNotif = `${c.prenom} ${c.nom} · ${debite ? 'payée en ligne' : 'empreinte prise'} · retrait ${c.date} ${c.heure} · ${c.telephone_saisi}`;
   const lienNotif = `/salon/commandes?date=${c.date}`;
   await notifier({ type: 'commande', titre: titreNotif, detail: detailNotif, lien: lienNotif });
   await Promise.allSettled([
@@ -110,18 +111,21 @@ async function prevenirDuneEmpreinte(paiement) {
       a: c.email,
       ...emailConfirmationPaiement({
         client: c, reference: c.reference, montantCents: c.total_cents,
-        libelle: 'Votre carte a été validée : vous serez débité au retrait de votre commande.',
+        libelle: debite
+          ? 'Votre commande à emporter est payée et part en cuisine. Vous n\'aurez rien à régler au retrait.'
+          : 'Votre carte a été validée : vous serez débité au retrait de votre commande.',
       }),
     }),
   ]);
 }
 
 /** Prévenir du règlement effectif (capture) d'un paiement — une commande
- *  à emporter retirée, une addition de table, ou une place d'événement.
+ *  à emporter, une addition de table, ou une place d'événement.
  *  Les trois cibles sont mutuellement exclusives (contrainte en base) :
  *  chaque paiement ne correspond jamais qu'à l'une d'elles. */
 async function prevenirDunReglement(paiement) {
   if (!paiement) return;
+  if (paiement.commande_id) return prevenirDuneCommandePayee(paiement);
   const client = await une(`SELECT prenom, nom, email FROM clients WHERE id = $1`, [paiement.client_id]);
 
   if (paiement.evenement_reservation_id) {
@@ -152,26 +156,6 @@ async function prevenirDunReglement(paiement) {
     return;
   }
 
-  if (paiement.commande_id) {
-    const c = await une(`SELECT reference FROM commandes WHERE id = $1`, [paiement.commande_id]);
-    await notifier({
-      type: 'commande',
-      titre: `Règlement en ligne — ${euros(paiement.montant_cents)}`,
-      detail: 'Commande à emporter réglée',
-      lien: '/salon/commandes',
-    });
-    if (client?.email) {
-      await envoyerEmail({
-        a: client.email,
-        ...emailConfirmationPaiement({
-          client, reference: c?.reference, montantCents: paiement.montant_cents,
-          libelle: 'Votre commande à emporter est réglée.',
-        }),
-      });
-    }
-    return;
-  }
-
   // Addition de table : la seule cible restante, la contrainte en base
   // n'en laisse pas d'autre.
   await notifier({
@@ -194,11 +178,11 @@ async function prevenirDunReglement(paiement) {
 async function surAutorisation(intentionId) {
   const r = await marquerAutorise(intentionId);
   if (r.ignore) return;
-  await prevenirDuneEmpreinte(r.paiement);
+  await prevenirDuneCommandePayee(r.paiement);
 }
 
 async function surPaiement(intentionId) {
-  const r = await marquerPayeEtEncaisser(intentionId);
+  const r = await marquerPaye(intentionId);
   if (r.ignore) return;
   await prevenirDunReglement(r.paiement);
 }
@@ -222,13 +206,16 @@ paiementRouter.get('/paiement/:reference', async (req, res, next) => {
       return res.render('paiement-fait', pageFaite(req, res, commande, 'Cette commande est déjà réglée.'));
     }
 
-    const r = await ouvrirPaiementCommande(commande.id, { mode: 'empreinte' });
+    const r = await ouvrirPaiementCommande(commande.id);
     if (r.erreur) {
       return res.render('paiement-fait', pageFaite(req, res, commande, r.erreur));
     }
     if (r.dejaRegle) {
+      if (r.devenu) await prevenirDuneCommandePayee(r.paiement);
       return res.render('paiement-fait', pageFaite(req, res, commande,
-        'Le montant est déjà réservé sur votre carte pour cette commande.'));
+        r.paiement.statut === 'capture'
+          ? 'Cette commande est déjà payée. Vous n\'aurez rien à régler au retrait.'
+          : 'Le montant est déjà réservé sur votre carte pour cette commande.'));
     }
 
     const lignes = await query(
@@ -236,7 +223,8 @@ paiementRouter.get('/paiement/:reference', async (req, res, next) => {
 
     res.render('paiement', {
       titre: 'Régler la commande', actif: 'commander',
-      commande, lignes, euros,
+      commande, lignes, euros, annulableJusqua: limiteAnnulationLisible(commande),
+      fraisCents: fraisAnnulation(r.paiement.montant_cents),
       montantCents: r.paiement.montant_cents,
       secretClient: r.secretClient,
       clePublique: clePublique(),
@@ -276,17 +264,29 @@ paiementRouter.get('/paiement/:reference/retour', async (req, res, next) => {
     if (!commande) return res.redirect('/commander');
 
     const enBase = await paiementVivantCommande(commande.id);
-    const { paiement, devenu } = await reconcilierPaiement(enBase);
+    const { paiement, devenu, refuse: refuseStripe } = await reconcilierPaiement(enBase);
     // La réconciliation a pu faire ce que le webhook aurait fait : le
     // salon doit l'apprendre de la même façon.
-    if (devenu === 'autorise') await prevenirDuneEmpreinte(paiement);
+    if (devenu === 'autorise') await prevenirDuneCommandePayee(paiement);
     else if (devenu === 'capture') await prevenirDunReglement(paiement);
 
-    const message = !paiement
+    // En simulation Stripe ne répond rien : le motif noté en tient lieu.
+    const refuse = paiement?.statut === 'a_confirmer'
+      && (refuseStripe ?? (paiementSimule() && paiement.echec_motif !== ''));
+    if (refuse) {
+      return res.render('paiement-fait', {
+        ...pageFaite(req, res, commande, "Le paiement a été refusé. Rien n'a été débité ; vous pouvez réessayer avec une autre carte."),
+        aReessayer: true,
+      });
+    }
+
+    const message = !paiement || paiement.statut === 'echoue'
       ? "Le paiement n'a pas abouti. Vous pouvez réessayer depuis votre espace."
       : paiement.statut === 'a_confirmer'
         ? 'Paiement en cours de confirmation par votre banque. Cette page se met à jour toute seule.'
-        : 'Le montant est réservé sur votre carte. La commande part en cuisine.';
+        : paiement.statut === 'capture'
+          ? 'Paiement accepté. Votre commande part en cuisine ; vous n\'aurez rien à régler au retrait.'
+          : 'Le montant est réservé sur votre carte. La commande part en cuisine.';
 
     res.render('paiement-fait', {
       ...pageFaite(req, res, commande, message),
@@ -384,7 +384,7 @@ paiementRouter.post('/paiement/simuler/:action', verifierCsrf, async (req, res, 
 
     if (req.params.action === 'autoriser') await surAutorisation(p.intention_id);
     else if (req.params.action === 'payer') await surPaiement(p.intention_id);
-    else if (req.params.action === 'echouer') await marquerEchoue(p.intention_id, 'simulation');
+    else if (req.params.action === 'echouer') await noterRefus(p.intention_id, 'simulation');
 
     res.redirect(req.body.retour || '/compte');
   } catch (err) { next(err); }

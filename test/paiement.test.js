@@ -127,6 +127,16 @@ async function clientDEssai(cagnotteCents = 0) {
 
 /** Une commande à emporter dans l'état où le tunnel la laisse quand le
  *  paiement est actif : enregistrée, mais pas encore payée. */
+/** Une empreinte prise avant le passage au débit immédiat : le site n'en
+ *  ouvre plus, mais doit encore savoir dénouer celles qui existent. */
+async function ancienneEmpreinte(cmd) {
+  const paiement = await db.une(
+    `INSERT INTO paiements (client_id, commande_id, montant_cents, mode, intention_id)
+     VALUES ($1, $2, $3, 'empreinte', $4) RETURNING *`,
+    [cmd.client_id, cmd.id, cmd.total_cents, 'pi_sim_emp_' + Date.now() + '_' + (++compteur)]);
+  return { paiement };
+}
+
 async function commandeAPayer(totalCents = 4000, { cagnotte = 0 } = {}) {
   const client = await clientDEssai(cagnotte);
   const cmd = await db.une(
@@ -158,7 +168,7 @@ test('une commande pas encore payée ne part pas en cuisine', async (t) => {
 test('l\'empreinte autorisée envoie la commande en cuisine, une seule fois', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { cmd } = await commandeAPayer();
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   assert.ok(!ouvert.erreur, ouvert.erreur);
   assert.equal(ouvert.paiement.mode, 'empreinte');
   assert.equal(ouvert.paiement.montant_cents, 4000);
@@ -213,7 +223,7 @@ test('la base refuse deux paiements vivants sur la même commande', async (t) =>
 test('débiter l\'empreinte encaisse et crédite la fidélité sur ce qui est payé', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { client, cmd } = await commandeAPayer(4000, { cagnotte: 500 });
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
 
   // 40 € autorisés, 5 € réglés en points : la carte ne doit porter que 35 €.
@@ -243,7 +253,7 @@ test('débiter l\'empreinte encaisse et crédite la fidélité sur ce qui est pa
 test('une cagnotte qui couvre tout libère l\'empreinte au lieu de débiter zéro', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { cmd } = await commandeAPayer(2000, { cagnotte: 2000 });
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
 
   // Stripe refuserait une capture de 0 : on rend l'empreinte.
@@ -259,7 +269,7 @@ test('une cagnotte qui couvre tout libère l\'empreinte au lieu de débiter zér
 test('libérer une empreinte annule la commande sans rien débiter', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { cmd } = await commandeAPayer();
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
 
   const r = await reg.libererPaiement(ouvert.paiement.id);
@@ -274,7 +284,7 @@ test('libérer une empreinte annule la commande sans rien débiter', async (t) =
 test('une empreinte déjà débitée ne se libère pas', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { cmd } = await commandeAPayer();
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
   await reg.capturerEtEncaisser(ouvert.paiement.id);
 
@@ -309,21 +319,108 @@ test('un même événement Stripe n\'est traité qu\'une fois', async (t) => {
   await db.executer(`DELETE FROM paiement_evenements WHERE id = $1`, [id]);
 });
 
-test('le règlement immédiat encaisse dans la foulée', async (t) => {
+test('une commande payée sur le site part en cuisine, puis se clôt à la remise', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
-  const { cmd } = await commandeAPayer(1500);
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id, { mode: 'immediat' });
-  assert.equal(ouvert.paiement.mode, 'immediat');
+  const { client, cmd } = await commandeAPayer(1500, { cagnotte: 500 });
+  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  assert.equal(ouvert.paiement.mode, 'immediat', 'tout paiement du site est débité tout de suite');
 
-  const r = await reg.marquerPayeEtEncaisser(ouvert.paiement.intention_id);
+  const r = await reg.marquerPaye(ouvert.paiement.intention_id);
   assert.equal(r.paiement.statut, 'capture');
   assert.equal(r.paiement.capture_cents, 1500);
 
-  const apres = await db.une(`SELECT statut FROM commandes WHERE id = $1`, [cmd.id]);
-  assert.equal(apres.statut, 'encaissee');
+  // Payée ne veut pas dire servie : elle doit être visible au passe.
+  const tableau = await cuisine.tableauDuJour(DATE);
+  assert.ok(tableau.commandes.some(c => c.id === cmd.id), 'la cuisine doit voir la commande payée');
+  assert.ok((await reg.marquerPaye(ouvert.paiement.intention_id)).ignore, 'webhook rejoué');
+  assert.ok((await reg.ouvrirPaiementCommande(cmd.id)).dejaRegle, 'on ne paie pas deux fois');
 
-  const rejoue = await reg.marquerPayeEtEncaisser(ouvert.paiement.intention_id);
-  assert.ok(rejoue.ignore, 'un webhook rejoué ne doit pas réencaisser');
+  // À la remise, rien à encaisser, et la cagnotte ne doit pas être entamée.
+  const { encaisserCommande } = await import('../server/lib/encaissement.js');
+  const enc = await encaisserCommande(cmd.id, { remiseCents: 500 });
+  assert.equal(enc.dejaPaye, true);
+  assert.equal(enc.aPayer, 0);
+  assert.equal(enc.remise, 0);
+  const solde = await db.une(`SELECT cagnotte_cents FROM clients WHERE id = $1`, [client.id]);
+  assert.equal(solde.cagnotte_cents, 650, '5 € intacts, 1,50 € gagnés');
+});
+
+test('une carte refusée puis une autre acceptée : la commande part bien en cuisine', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const { cmd } = await commandeAPayer();
+  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  await reg.noterRefus(ouvert.paiement.intention_id, 'carte refusée');
+
+  const r = await reg.marquerPaye(ouvert.paiement.intention_id);
+  assert.equal(r.paiement?.statut, 'capture');
+  const apres = await db.une(`SELECT statut FROM commandes WHERE id = $1`, [cmd.id]);
+  assert.equal(apres.statut, 'en_attente');
+});
+
+test('une empreinte restée ouverte est remplacée par un débit immédiat', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const { cmd } = await commandeAPayer();
+  const vieille = await ancienneEmpreinte(cmd);
+  const r = await reg.ouvrirPaiementCommande(cmd.id);
+  assert.equal(r.paiement.mode, 'immediat');
+  const p = await db.une(`SELECT statut FROM paiements WHERE id = $1`, [vieille.paiement.id]);
+  assert.equal(p.statut, 'echoue');
+});
+
+test('on annule jusqu\'à la fin de la demi-journée qui précède le retrait', () => {
+  // Heures données en UTC, l'hiver : Paris a une heure de plus.
+  const soir = { statut: 'en_attente', date: '2026-12-10', heure: '20:00' };
+  const midi = { statut: 'en_attente', date: '2026-12-10', heure: '12:30' };
+  const peut = (c, instant) => reg.annulableParClient(c, new Date(instant));
+
+  assert.equal(peut(soir, '2026-12-09T20:00:00Z'), true, 'pour le soir, la veille');
+  assert.equal(peut(soir, '2026-12-10T09:00:00Z'), true, 'pour le soir, le matin même');
+  assert.equal(peut(soir, '2026-12-10T13:59:00Z'), true, '14:59 à Paris');
+  assert.equal(peut(soir, '2026-12-10T14:00:00Z'), false, '15:00 à Paris : trop tard');
+  assert.equal(peut(midi, '2026-12-09T22:59:00Z'), true, 'pour le midi, la veille à 23:59');
+  assert.equal(peut(midi, '2026-12-09T23:00:00Z'), false, 'pour le midi, minuit passé');
+  assert.equal(peut(soir, '2026-12-12T09:00:00Z'), false, 'retrait passé');
+  assert.equal(peut({ ...soir, statut: 'a_payer' }, '2026-12-10T18:00:00Z'), true, 'jamais payée');
+  assert.equal(peut({ ...soir, statut: 'encaissee' }, '2026-12-09T09:00:00Z'), false);
+});
+
+test('les frais d\'annulation : 3 %, au moins 0,50 €, jamais plus que le montant', () => {
+  assert.equal(reg.fraisAnnulation(4000), 120);
+  assert.equal(reg.fraisAnnulation(1000), 50);
+  assert.equal(reg.fraisAnnulation(30), 30);
+});
+
+test('annuler à temps une commande payée la rembourse', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const { client, cmd } = await commandeAPayer(2200);
+  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  await reg.marquerPaye(ouvert.paiement.intention_id);
+
+  const r = await reg.annulerCommandeDuClient(cmd.id, client.id);
+  assert.ok(!r.erreur, r.erreur);
+  assert.equal(r.remboursee, true);
+  assert.equal(r.commande.statut, 'annulee');
+  const p = await db.une(`SELECT statut FROM paiements WHERE id = $1`, [ouvert.paiement.id]);
+  assert.equal(p.statut, 'rembourse');
+  assert.equal(r.fraisCents, 66, '3 % de 22 €');
+  assert.equal(r.renduCents, 2134);
+});
+
+test('passé le délai, la commande est due, mais le salon peut la rembourser', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const { aujourdHui } = await import('../server/lib/jours.js');
+  const { client, cmd } = await commandeAPayer(2200);
+  await db.executer(`UPDATE commandes SET date = $2, heure = '00:00' WHERE id = $1`, [cmd.id, aujourdHui()]);
+  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  await reg.marquerPaye(ouvert.paiement.intention_id);
+
+  assert.match((await reg.annulerCommandeDuClient(cmd.id, client.id)).erreur, /délai/);
+  let p = await db.une(`SELECT statut FROM paiements WHERE id = $1`, [ouvert.paiement.id]);
+  assert.equal(p.statut, 'capture', 'l\'argent reste acquis');
+
+  const remb = await reg.rembourserCommande(ouvert.paiement.id);
+  assert.equal(remb.paiement?.rembourse_cents, 2200, 'décidé par le salon : tout est rendu');
+  assert.ok((await reg.rembourserCommande(ouvert.paiement.id)).erreur, 'on ne rembourse pas deux fois');
 });
 
 test('une commande annulée ou déjà réglée n\'ouvre pas de paiement', async (t) => {
@@ -448,7 +545,7 @@ test('dénouer ferme l\'intention en attente, sinon plus rien n\'est payable', a
 test('une empreinte déjà autorisée ne se dénoue pas : c\'est un arbitrage', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { cmd } = await commandeAPayer(4000);
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
   // marquerAutorise fait déjà sortir la commande de 'a_payer' : le refus
   // vient de là, et c'est bien ce qu'on veut vérifier — de l'argent est
@@ -556,7 +653,7 @@ test('une clé copiée depuis l\'affichage masqué de Stripe est reconnue', asyn
 test('annuler depuis l\'espace client rend l\'empreinte au lieu de bloquer l\'argent', async (t) => {
   if (!baseDispo) return t.skip('pas de base de données joignable');
   const { client, cmd } = await commandeAPayer(4200);
-  const ouvert = await reg.ouvrirPaiementCommande(cmd.id);
+  const ouvert = await ancienneEmpreinte(cmd);
   await reg.marquerAutorise(ouvert.paiement.intention_id);
 
   // La commande est en attente, l'argent est bloqué sur la carte.
@@ -593,19 +690,6 @@ test('la commande d\'autrui, et celle déjà réglée, ne s\'annulent pas', asyn
 
   await db.executer(`UPDATE commandes SET statut = 'encaissee' WHERE id = $1`, [cmd.id]);
   assert.ok((await reg.annulerCommandeDuClient(cmd.id, client.id)).erreur, 'une commande réglée ne s\'annule pas');
-});
-
-test('une commande dont l\'heure de retrait est passée reste annulable', async (t) => {
-  if (!baseDispo) return t.skip('pas de base de données joignable');
-  // C'est le cas qui laissait le client sans issue : le bouton disparaissait
-  // dès que la date de retrait était dépassée, alors que la commande était
-  // toujours en attente.
-  const { client, cmd } = await commandeAPayer(2600);
-  await db.executer(`UPDATE commandes SET statut = 'en_attente', date = '2020-01-01' WHERE id = $1`, [cmd.id]);
-  const r = await reg.annulerCommandeDuClient(cmd.id, client.id);
-  assert.ok(!r.erreur, r.erreur);
-  const relu = await db.une(`SELECT statut FROM commandes WHERE id = $1`, [cmd.id]);
-  assert.equal(relu.statut, 'annulee');
 });
 
 test("l'état Stripe décide, et un état ambigu ne conclut rien", async () => {

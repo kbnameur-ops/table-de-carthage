@@ -10,6 +10,9 @@ import { randomBytes } from 'node:crypto';
  *  est déployé, mais seulement le jour où le compte Stripe est prêt.
  *
  *  ── Deux modes ──
+ *  Tout paiement fait sur le site est en `immediat`. `empreinte` ne sert
+ *  plus qu'à dénouer les paiements pris avant ce choix.
+ *
  *  `empreinte` : Stripe autorise le montant sans le débiter (capture
  *  manuelle). L'argent est bloqué sur la carte du client, et le restaurant
  *  décide plus tard de le prendre ou de le rendre. C'est ce qui protège
@@ -324,6 +327,24 @@ export async function liberer(intentionId) {
     throw err;
   }
   return { libere: true };
+}
+
+/** Rembourse tout ou partie d'un paiement débité.
+ *
+ *  La clé d'idempotence évite qu'un double clic, ou une reprise après une
+ *  coupure, ne rende l'argent deux fois. Un paiement déjà remboursé depuis
+ *  le tableau de bord Stripe n'est pas une erreur : le but est atteint. */
+export async function rembourser(intentionId, montantCents) {
+  if (paiementSimule()) return { rembourse: true };
+  try {
+    await (await stripe()).refunds.create(
+      { payment_intent: intentionId, amount: montantCents },
+      { idempotencyKey: `remb-${intentionId}-${montantCents}` });
+  } catch (err) {
+    if (err?.code === 'charge_already_refunded') return { rembourse: true, dejaFait: true };
+    throw err;
+  }
+  return { rembourse: true };
 }
 
 /** Vérifie la signature d'un webhook et rend l'événement.

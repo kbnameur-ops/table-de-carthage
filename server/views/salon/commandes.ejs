@@ -91,6 +91,21 @@
             <small style="color:var(--muted)">
               <% if (c.remise_cagnotte_cents) { %>dont <%= euros(c.remise_cagnotte_cents) %> de cagnotte<% } else { %>payée<% } %>
             </small>
+          <% } else if (c.paiement && c.paiement.statut === 'capture') { %>
+            <%# Débitée à la commande : plus rien à demander au client. %>
+            <p class="aide" style="margin:0 0 .4rem"><strong>Payée en ligne</strong> — ne rien encaisser</p>
+            <% if (c.statut !== 'annulee') { %>
+              <form method="post" action="/salon/commandes/<%= c.id %>/encaisser">
+                <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                <button type="submit" class="btn btn--sm">Remise au client</button>
+              </form>
+            <% } %>
+            <form method="post" action="/salon/paiements/<%= c.paiement.id %>/rembourser"
+                  onsubmit="return confirm('Rembourser <%= euros(c.paiement.capture_cents) %> au client et annuler la commande ?')"
+                  style="margin-top:.35rem">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <button type="submit" class="btn btn--ghost btn--sm">Rembourser</button>
+            </form>
           <% } else if (c.paiement && c.paiement.statut === 'autorise') { %>
             <%# Une empreinte attend : soit on la débite (la commande a été
                 retirée), soit on la rend (personne n'est venu). Rien ne se

@@ -4,9 +4,16 @@
     <p class="fil">Commande <%= commande.reference %></p>
     <h1>Régler votre commande</h1>
     <p class="lead">
-      Le montant est <strong>réservé</strong> sur votre carte maintenant, mais
-      <strong>rien n'est débité avant le retrait</strong> — le temps que nous
-      préparions votre commande.
+      Votre carte est débitée maintenant, et votre commande part aussitôt en
+      cuisine. Vous n'aurez rien à régler au retrait.
+    </p>
+    <p class="aide">
+      <% if (annulableJusqua) { %>
+        Annulable depuis votre espace (limite : <%= annulableJusqua %>).
+        Frais d'annulation : 3 %, minimum 0,50 €, soit <strong><%= euros(fraisCents) %></strong> pour cette commande.
+      <% } else { %>
+        Votre retrait est proche : cette commande ne pourra plus être annulée une fois payée.
+      <% } %>
     </p>
   <% } else { %>
     <h1>Régler l'addition</h1>
@@ -26,7 +33,7 @@
       <hr style="border:0;border-top:1px solid rgba(14,42,78,.12);margin:1rem 0">
     <% } %>
     <p class="montant-du">
-      <span><%= commande ? 'Montant réservé' : 'À régler' %></span>
+      <span>À régler</span>
       <b><%= euros(montantCents) %></b>
     </p>
   </div>
@@ -43,7 +50,7 @@
       boutons Apple&nbsp;Pay et Google&nbsp;Pay puis au formulaire de carte.
     </div>
     <div class="btn-row">
-      <form method="post" action="/paiement/simuler/<%= commande ? 'autoriser' : 'payer' %>">
+      <form method="post" action="/paiement/simuler/payer">
         <input type="hidden" name="_csrf" value="<%= csrfToken %>">
         <input type="hidden" name="paiementId" value="<%= paiementId %>">
         <input type="hidden" name="retour" value="<%= retour %>">
@@ -93,7 +100,7 @@
 
       <p id="erreurPaiement" class="alerte alerte--erreur" hidden></p>
       <button id="payer" class="btn" style="width:100%;margin-top:1.2rem">
-        <%= commande ? 'Réserver ' + euros(montantCents) : 'Payer ' + euros(montantCents) %>
+        Payer <%= euros(montantCents) %>
       </button>
       <p class="aide" style="text-align:center">
         Paiement sécurisé par Stripe. Nous ne voyons jamais votre numéro de carte.

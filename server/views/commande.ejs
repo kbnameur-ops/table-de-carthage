@@ -3,7 +3,14 @@
   <div class="wrap">
     <p class="page-head__kicker">La Table de Carthage</p>
     <h1>Commander à emporter</h1>
-    <p class="lead">Composez votre commande, choisissez une heure de retrait. Le paiement se fait sur place, au retrait.</p>
+    <p class="lead">Composez votre commande, choisissez une heure de retrait. <%= paiementEnLigne ? 'Le paiement se fait en ligne, à la commande.' : 'Le paiement se fait sur place, au retrait.' %></p>
+    <% if (paiementEnLigne) { %>
+      <p class="aide">
+        Annulation possible jusqu'à 15h le jour même pour un retrait à partir de 15h,
+        ou jusqu'à la veille minuit pour un retrait avant 15h. Frais d'annulation :
+        3 % du montant, minimum 0,50 €. Passé ce délai, la commande est due.
+      </p>
+    <% } %>
   </div>
 </div>
 <div class="wrap">

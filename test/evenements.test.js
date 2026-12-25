@@ -145,7 +145,7 @@ test('le paiement d\'une place se rattache bien à sa réservation', async (t) =
   assert.equal(encore.paiement.id, ouvert.paiement.id);
 
   // Le webhook confirme la place.
-  const fait = await reg.marquerPayeEtEncaisser(ouvert.paiement.intention_id);
+  const fait = await reg.marquerPaye(ouvert.paiement.intention_id);
   assert.equal(fait.reservation.statut, 'confirmee');
 });
 

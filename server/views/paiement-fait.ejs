@@ -3,7 +3,7 @@
   <p class="fil">Commande <%= commande.reference %></p>
   <h1>Paiement</h1>
 
-  <div class="alerte <%= typeof enAttente !== 'undefined' && enAttente ? 'alerte--info' : 'alerte--ok' %>">
+  <div class="alerte <%= typeof aReessayer !== 'undefined' && aReessayer ? 'alerte--erreur' : typeof enAttente !== 'undefined' && enAttente ? 'alerte--info' : 'alerte--ok' %>">
     <%= message %>
   </div>
 
@@ -16,6 +16,9 @@
   </div>
 
   <div class="btn-row">
+    <% if (typeof aReessayer !== 'undefined' && aReessayer) { %>
+      <a class="btn" href="/paiement/<%= encodeURIComponent(commande.reference) %>">Réessayer</a>
+    <% } %>
     <a class="btn" href="/compte">Mon espace</a>
     <a class="btn btn--ghost" href="/">Retour à l'accueil</a>
   </div>

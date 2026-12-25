@@ -249,12 +249,21 @@ export function injecterMiseEnPage(req, res, next) {
 
 /** Redirige vers la page d'où venait la requête (utile pour revenir sur les
  *  mêmes filtres après une action), en se limitant au même site : un en-tête
- *  Referer ne doit jamais servir de redirection ouverte vers un tiers. */
+ *  Referer ne doit jamais servir de redirection ouverte vers un tiers.
+ *
+ *  Le message (`info` ou `erreur`) porté par `parDefaut` suit sur la page
+ *  d'origine, et celui de l'action précédente s'efface : sans ça, un refus
+ *  passait inaperçu. */
 export function redirigerRetour(req, res, parDefaut) {
   const referer = req.get('Referer');
   if (referer) {
     try {
       const u = new URL(referer);
+      const message = new URL(parDefaut, 'http://local').searchParams;
+      for (const cle of ['info', 'erreur']) {
+        u.searchParams.delete(cle);
+        if (message.has(cle)) u.searchParams.set(cle, message.get(cle));
+      }
       if (u.hostname === req.hostname) return res.redirect(u.pathname + u.search);
     } catch { /* Referer absent ou invalide */ }
   }
