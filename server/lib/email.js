@@ -136,6 +136,7 @@ export function emailConfirmationEvenement({ client, reference, titre, dateLisib
       <p>Votre place pour « ${echapper(titre)} » est réservée.</p>
       <table>${ligne('Référence', reference)}${ligne('Date', `${dateLisible} à ${heure}`)}${ligne('Places', places)}${ligne('Tarif', echapper(tarif))}</table>
       <p>Le règlement se fait sur place, au restaurant. Conservez cette référence : elle apparaît aussi dans votre espace client.</p>
+      <p>Un empêchement ? Envoyez une demande d'annulation depuis votre espace client, le plus tôt possible : le restaurant vous répondra.</p>
     `),
   };
 }
@@ -147,6 +148,23 @@ export function emailConfirmationPaiement({ client, reference, montantCents, lib
       <p>Bonjour ${echapper(client.prenom)},</p>
       <p>${libelle}</p>
       <table>${reference ? ligne('Référence', reference) : ''}${ligne('Montant', euros(montantCents))}</table>
+    `),
+  };
+}
+
+/** La réponse du salon à une demande d'annulation de soirée. */
+export function emailReponseAnnulation({ client, reference, titre, accepte, renduCents = 0 }) {
+  const suite = !accepte
+    ? "Nous ne pouvons pas accepter votre demande d'annulation. Votre réservation reste valable et nous vous attendons. Pour en parler, appelez-nous."
+    : renduCents > 0
+      ? `Votre annulation est acceptée. ${euros(renduCents)} vous sont remboursés ; votre banque peut mettre quelques jours à créditer votre compte.`
+      : 'Votre annulation est acceptée. Vous n\'avez rien à régler.';
+  return {
+    sujet: `${accepte ? 'Annulation acceptée' : "Votre demande d'annulation"} — ${titre}`,
+    html: enveloppe(`
+      <p>Bonjour ${echapper(client.prenom)},</p>
+      <p>${suite}</p>
+      <table>${ligne('Soirée', echapper(titre))}${ligne('Référence', reference)}</table>
     `),
   };
 }

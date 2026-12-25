@@ -149,16 +149,60 @@ test('le paiement d\'une place se rattache bien à sa réservation', async (t) =
   assert.equal(fait.reservation.statut, 'confirmee');
 });
 
-test('annuler libère la place', async (t) => {
-  if (!baseDispo) return t.skip('pas de base de données joignable');
-  const e = await soiree(5);
-  const r = await ev.reserverPlaces(e.id, client.id, 4);
-  await ev.confirmerReservation(r.reservation.id);
-  assert.equal((await ev.placesRestantes(e.id)).restantes, 1);
+/** Une réservation payée en ligne, prête à être annulée. */
+async function placePayee(e, places = 2) {
+  const { reservation } = await ev.reserverPlaces(e.id, client.id, places);
+  const { paiement } = await reg.ouvrirPaiementEvenement(reservation.id);
+  await reg.marquerPaye(paiement.intention_id);
+  return { reservation, paiement };
+}
 
-  assert.ok((await ev.annulerReservation(r.reservation.id, -1)).erreur, 'pas la réservation d\'autrui');
-  const a = await ev.annulerReservation(r.reservation.id, client.id);
-  assert.ok(!a.erreur, a.erreur);
+test('une demande d\'annulation ne libère rien tant que le salon n\'a pas tranché', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const e = await soiree(5, 4500);
+  const { reservation, paiement } = await placePayee(e, 4);
+
+  assert.ok((await ev.demanderAnnulation(reservation.id, -1)).erreur, 'pas la réservation d\'autrui');
+  assert.ok((await reg.accepterAnnulationEvenement(reservation.id)).erreur, 'rien à accepter sans demande');
+
+  const d = await ev.demanderAnnulation(reservation.id, client.id, ' Malade ');
+  assert.equal(d.reservation.annulation_motif, 'Malade');
+  assert.equal(d.reservation.statut, 'confirmee');
+  assert.equal((await ev.placesRestantes(e.id)).restantes, 1, 'la place reste prise');
+  assert.ok((await ev.demanderAnnulation(reservation.id, client.id)).erreur, 'une seule demande');
+
+  const a = await reg.accepterAnnulationEvenement(reservation.id);
+  assert.equal(a.renduCents, 18000, 'tout est rendu');
+  assert.equal((await ev.placesRestantes(e.id)).restantes, 5, 'la place revient à la vente');
+  const p = await db.une(`SELECT statut FROM paiements WHERE id = $1`, [paiement.id]);
+  assert.equal(p.statut, 'rembourse');
+  assert.ok((await reg.accepterAnnulationEvenement(reservation.id)).erreur, 'on ne rembourse pas deux fois');
+});
+
+test('accepter avec frais retient 3 %, refuser ne rend rien', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const e = await soiree(10, 5000);
+  const un = await placePayee(e, 2);
+  await ev.demanderAnnulation(un.reservation.id, client.id);
+  assert.equal((await reg.accepterAnnulationEvenement(un.reservation.id, { avecFrais: true })).renduCents, 9700);
+
+  const deux = await placePayee(e, 2);
+  await ev.demanderAnnulation(deux.reservation.id, client.id);
+  assert.ok(!(await ev.refuserAnnulation(deux.reservation.id)).erreur);
+  const p = await db.une(`SELECT statut FROM paiements WHERE id = $1`, [deux.paiement.id]);
+  assert.equal(p.statut, 'capture', 'l\'argent reste acquis');
+  assert.equal((await ev.placesRestantes(e.id)).restantes, 8);
+  assert.ok((await ev.demanderAnnulation(deux.reservation.id, client.id)).erreur, 'pas de relance après un refus');
+  assert.ok((await reg.accepterAnnulationEvenement(deux.reservation.id)).erreur, 'un refus est définitif');
+});
+
+test('une soirée à la carte : on demande aussi, sans rien à rembourser', async (t) => {
+  if (!baseDispo) return t.skip('pas de base de données joignable');
+  const e = await soiree(5, 0);
+  await db.executer(`UPDATE evenements SET prix_texte = 'À la carte' WHERE id = $1`, [e.id]);
+  const { reservation } = await ev.reserverPlaces(e.id, client.id, 3);
+  await ev.demanderAnnulation(reservation.id, client.id);
+  assert.equal((await reg.accepterAnnulationEvenement(reservation.id)).renduCents, 0);
   assert.equal((await ev.placesRestantes(e.id)).restantes, 5);
 });
 

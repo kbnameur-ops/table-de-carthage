@@ -67,6 +67,7 @@
             <span class="badge badge--<%= e.visible ? 'confirmee' : 'attente' %>">
               <%= e.visible ? 'visible' : 'brouillon' %>
             </span>
+            <% if (e.demandes_annulation) { %><br><span class="badge badge--annulee"><%= e.demandes_annulation %> annulation<%= e.demandes_annulation > 1 ? 's' : '' %> à traiter</span><% } %>
           </td>
           <td class="cellule-action"><a class="btn btn--sm" href="/salon/evenements/<%= e.id %>">Ouvrir</a></td>
         </tr>

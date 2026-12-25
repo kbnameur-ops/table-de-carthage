@@ -682,3 +682,13 @@ ALTER TABLE paiements ADD COLUMN IF NOT EXISTS rembourse_le TIMESTAMPTZ;
 -- Ce qui a été rendu : moins que le débit quand le client annule lui-même,
 -- la différence étant les frais d'annulation.
 ALTER TABLE paiements ADD COLUMN IF NOT EXISTS rembourse_cents INTEGER NOT NULL DEFAULT 0;
+
+-- ═══════════════════════════════════════════════════════════
+-- v14 — Soirées : le client demande l'annulation, le salon décide
+-- ═══════════════════════════════════════════════════════════
+-- Une soirée se remplit surtout la semaine qui précède : une place rendue
+-- à deux jours de la date a peu de chances d'être revendue. La réservation
+-- reste donc valable, et sa place prise, tant que le salon n'a pas tranché.
+ALTER TABLE evenement_reservations ADD COLUMN IF NOT EXISTS annulation_demandee_le TIMESTAMPTZ;
+ALTER TABLE evenement_reservations ADD COLUMN IF NOT EXISTS annulation_refusee_le  TIMESTAMPTZ;
+ALTER TABLE evenement_reservations ADD COLUMN IF NOT EXISTS annulation_motif TEXT NOT NULL DEFAULT '';

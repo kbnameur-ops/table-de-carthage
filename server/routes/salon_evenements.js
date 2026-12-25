@@ -10,7 +10,10 @@ import { enregistrerPhoto, supprimerPhoto } from '../lib/image.js';
 import {
   evenementsDuSalon, evenementParSlug, reservationsDe,
   obstacleASuppression, placesRestantes, lirePrix, prixAffiche, prixSaisi,
+  refuserAnnulation, demandeEnAttente,
 } from '../lib/evenements.js';
+import { accepterAnnulationEvenement, fraisAnnulation } from '../lib/reglement.js';
+import { envoyerEmail, emailReponseAnnulation } from '../lib/email.js';
 
 export const salonEvenementsRouter = Router();
 
@@ -87,6 +90,7 @@ salonEvenementsRouter.get('/salon/evenements/:id', exigerAdmin, async (req, res,
       evenement: e, photos, compte,
       reservations: await reservationsDe(e.id),
       obstacle: await obstacleASuppression(e.id),
+      demandeEnAttente, fraisAnnulation,
       euros, dateLongue, prixAffiche, prixSaisi,
       erreur: req.query.erreur || null, info: req.query.info || null,
       csrfToken: res.locals.csrfToken,
@@ -136,6 +140,43 @@ salonEvenementsRouter.post('/salon/evenements/:id/supprimer', exigerAdmin, verif
     // qu'une fiche qui pointe vers une image effacée.
     for (const p of photos) await supprimerPhoto(p.url);
     res.redirect('/salon/evenements?info=' + encodeURIComponent('Soirée supprimée.'));
+  } catch (err) { next(err); }
+});
+
+// ── Les demandes d'annulation ───────────────────────────────
+/** Le salon tranche : accepter en rendant tout, accepter en retenant les
+ *  frais, ou refuser. Le client reçoit la réponse par email. */
+salonEvenementsRouter.post('/salon/soirees-reservations/:id/annulation', exigerAdmin, verifierCsrf, async (req, res, next) => {
+  try {
+    const resa = await une(
+      `SELECT r.id, r.reference, r.evenement_id, e.titre, c.prenom, c.email
+         FROM evenement_reservations r
+         JOIN evenements e ON e.id = r.evenement_id
+         JOIN clients c ON c.id = r.client_id
+        WHERE r.id = $1`, [req.params.id]);
+    if (!resa) return res.redirect('/salon/evenements');
+    const retour = `/salon/evenements/${resa.evenement_id}`;
+    const { decision } = req.body;
+    if (!['accepter', 'accepter_frais', 'refuser'].includes(decision)) return res.redirect(retour);
+
+    const accepte = decision !== 'refuser';
+    const r = accepte
+      ? await accepterAnnulationEvenement(resa.id, { avecFrais: decision === 'accepter_frais' })
+      : await refuserAnnulation(resa.id);
+    if (r.erreur) return res.redirect(`${retour}?erreur=` + encodeURIComponent(r.erreur));
+
+    if (resa.email) {
+      await envoyerEmail({
+        a: resa.email,
+        ...emailReponseAnnulation({
+          client: resa, reference: resa.reference, titre: resa.titre,
+          accepte, renduCents: r.renduCents,
+        }),
+      });
+    }
+    res.redirect(`${retour}?info=` + encodeURIComponent(!accepte
+      ? 'Demande refusée : la réservation est maintenue.'
+      : `Annulation acceptée${r.renduCents ? `, ${euros(r.renduCents)} remboursés` : ''}. Les places sont de nouveau en vente.`));
   } catch (err) { next(err); }
 });
 

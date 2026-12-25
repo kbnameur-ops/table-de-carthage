@@ -506,20 +506,47 @@ export async function rembourserCommande(paiementId, { fraisCents = 0 } = {}) {
     return { erreur: 'Cette commande a déjà été remise au client : remboursez-la depuis Stripe.' };
   }
 
-  const rendu = p.capture_cents - Math.max(0, fraisCents);
+  const r = await rendreArgent(p, fraisCents);
+  if (r.erreur) return r;
+  await executer(`UPDATE commandes SET statut = 'annulee' WHERE id = $1`, [p.commande_id]);
+  return r;
+}
+
+/** Rend un paiement débité, moins les frais éventuels, et l'enregistre. */
+async function rendreArgent(p, fraisCents) {
+  const rendu = Math.max(0, p.capture_cents - Math.max(0, fraisCents));
   try {
     if (rendu > 0) await rembourser(p.intention_id, rendu);
   } catch (err) {
     console.error('Remboursement refusé par Stripe :', p.intention_id, err?.message);
     return { erreur: 'Stripe a refusé le remboursement. Rien n\'a changé ; réessayez ou passez par votre tableau de bord Stripe.' };
   }
-  return transaction(async (t) => {
-    const paiement = await t.une(
-      `UPDATE paiements SET statut = 'rembourse', rembourse_le = now(), rembourse_cents = $2
-        WHERE id = $1 RETURNING *`, [p.id, Math.max(0, rendu)]);
-    await t.executer(`UPDATE commandes SET statut = 'annulee' WHERE id = $1`, [p.commande_id]);
-    return { paiement };
-  });
+  const paiement = await une(
+    `UPDATE paiements SET statut = 'rembourse', rembourse_le = now(), rembourse_cents = $2
+      WHERE id = $1 AND statut = 'capture' RETURNING *`, [p.id, rendu]);
+  return paiement ? { paiement } : { erreur: 'Ce paiement est déjà remboursé.' };
+}
+
+/** Le salon accepte la demande d'annulation d'une soirée : l'argent est
+ *  rendu (moins les frais si le salon les retient), puis la place revient à
+ *  la vente. Une place « à régler sur place » n'a rien à rendre. */
+export async function accepterAnnulationEvenement(reservationId, { avecFrais = false } = {}) {
+  const r = await une(
+    `SELECT * FROM evenement_reservations
+      WHERE id = $1 AND statut = 'confirmee'
+        AND annulation_demandee_le IS NOT NULL AND annulation_refusee_le IS NULL`, [reservationId]);
+  if (!r) return { erreur: 'Aucune demande en attente sur cette réservation.' };
+
+  const p = await une(
+    `SELECT * FROM paiements WHERE evenement_reservation_id = $1 AND statut = 'capture'`, [r.id]);
+  let renduCents = 0;
+  if (p) {
+    const rendu = await rendreArgent(p, avecFrais ? fraisAnnulation(p.capture_cents) : 0);
+    if (rendu.erreur) return rendu;
+    renduCents = rendu.paiement.rembourse_cents;
+  }
+  await executer(`UPDATE evenement_reservations SET statut = 'annulee' WHERE id = $1`, [r.id]);
+  return { reservation: { ...r, statut: 'annulee' }, renduCents };
 }
 
 /** Ferme un paiement qui n'aboutira pas — en base ET chez Stripe.

@@ -134,6 +134,43 @@
     </table></div>
   <% } %>
 
+  <% if (soirees.length) { %>
+    <h2>Soirées</h2>
+    <div class="table-scroll"><table class="table-empilee">
+      <thead><tr><th>Soirée</th><th>Date</th><th>Places</th><th>Total</th><th>Statut</th><th></th></tr></thead>
+      <tbody>
+        <% soirees.forEach(s => { %>
+          <tr>
+            <td data-l="Soirée"><%= s.titre %><br><small><%= s.reference %></small></td>
+            <td data-l="Date"><%= libelleJourCourt(s.date) %> à <%= s.heure %></td>
+            <td data-l="Places"><%= s.places %></td>
+            <td data-l="Total"><%= s.total_cents && s.statut !== 'a_payer' ? euros(s.total_cents) : 'Sur place' %></td>
+            <td data-l="Statut"><span class="badge badge--<%= s.demandeEnCours ? 'attente' : s.statut === 'a_payer' ? 'apayer' : s.statut %>"><%= s.demandeEnCours ? 'Annulation demandée' : s.statut === 'a_payer' ? 'À régler sur place' : libellesStatutResa[s.statut] %></span></td>
+            <td class="cellule-action">
+              <% if (s.peutDemander) { %>
+                <details>
+                  <summary>Demander l'annulation</summary>
+                  <form method="post" action="/compte/soirees/<%= s.id %>/demander-annulation">
+                    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                    <div class="field">
+                      <label for="motif-<%= s.id %>">Motif (facultatif)</label>
+                      <input type="text" id="motif-<%= s.id %>" name="motif" maxlength="300">
+                    </div>
+                    <button type="submit" class="btn btn--danger btn--sm">Envoyer la demande</button>
+                  </form>
+                </details>
+              <% } else if (s.demandeEnCours) { %>
+                <small>Réservation valable jusqu'à la réponse du restaurant.</small>
+              <% } else if (s.statut === 'confirmee' && s.annulation_refusee_le) { %>
+                <small>Demande d'annulation refusée. Pour en parler, appelez-nous.</small>
+              <% } %>
+            </td>
+          </tr>
+        <% }) %>
+      </tbody>
+    </table></div>
+  <% } %>
+
   <h2>Commandes à emporter</h2>
   <p class="lead" style="margin-bottom:1rem">Les commandes servies à table figurent dans l'addition de la table, pas ici.</p>
   <% if (!commandes.length) { %>
