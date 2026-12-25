@@ -12,7 +12,11 @@ import { crediterGain, depenser, tauxFidelite } from './fidelite.js';
  *  commande.
  */
 
-/** Encaisse une commande à emporter. */
+/** Encaisse une commande à emporter.
+ *
+ *  Si elle a été payée sur le site, il n'y a plus rien à demander : c'est la
+ *  remise au client. La cagnotte est alors ignorée — déduire des points d'un
+ *  montant déjà débité les ferait perdre au client. */
 export async function encaisserCommande(commandeId, { remiseCents = 0 } = {}) {
   const taux = await tauxFidelite();
   return transaction(async (t) => {
@@ -23,7 +27,11 @@ export async function encaisserCommande(commandeId, { remiseCents = 0 } = {}) {
     if (commande.statut === 'annulee') return { erreur: 'Cette commande est annulée.' };
     if (commande.statut === 'encaissee') return { erreur: 'Cette commande est déjà encaissée.' };
 
-    const remise = remiseCents > 0
+    const enLigne = await t.une(
+      `SELECT id FROM paiements
+        WHERE commande_id = $1 AND mode = 'immediat' AND statut = 'capture'`, [commandeId]);
+
+    const remise = remiseCents > 0 && !enLigne
       ? await depenser(t, { clientId: commande.client_id, commande, montant: remiseCents })
       : 0;
 
@@ -31,7 +39,8 @@ export async function encaisserCommande(commandeId, { remiseCents = 0 } = {}) {
     await t.executer(`UPDATE commandes SET statut = 'encaissee' WHERE id = $1`, [commande.id]);
     const gain = await crediterGain(t, paye, taux);
 
-    return { commande: paye, remise, gain, aPayer: commande.total_cents - remise };
+    return { commande: paye, remise, gain, dejaPaye: !!enLigne,
+      aPayer: enLigne ? 0 : commande.total_cents - remise };
   });
 }
 

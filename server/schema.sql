@@ -667,3 +667,18 @@ DO $$ BEGIN
     CHECK (delai_retrait_minutes BETWEEN 0 AND 1440);
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
+
+-- ═══════════════════════════════════════════════════════════
+-- v13 — Débit immédiat de tout paiement fait sur le site
+-- ═══════════════════════════════════════════════════════════
+-- Les commandes à emporter ne passent plus par une empreinte débitée au
+-- retrait : la carte est débitée à la commande. Annuler une commande payée
+-- veut donc dire rembourser, d'où ce nouvel état. Le mode 'empreinte' reste
+-- accepté pour les paiements pris avant ce changement.
+ALTER TABLE paiements DROP CONSTRAINT IF EXISTS paiements_statut_check;
+ALTER TABLE paiements ADD CONSTRAINT paiements_statut_check
+  CHECK (statut IN ('a_confirmer','autorise','capture','libere','echoue','rembourse'));
+ALTER TABLE paiements ADD COLUMN IF NOT EXISTS rembourse_le TIMESTAMPTZ;
+-- Ce qui a été rendu : moins que le débit quand le client annule lui-même,
+-- la différence étant les frais d'annulation.
+ALTER TABLE paiements ADD COLUMN IF NOT EXISTS rembourse_cents INTEGER NOT NULL DEFAULT 0;

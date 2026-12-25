@@ -5,7 +5,8 @@ import { dateValide } from '../lib/validate.js';
 import { euros, versCents } from '../lib/money.js';
 import { encaisserCommande } from '../lib/encaissement.js';
 import { jourVoisin, aujourdHui, libelleJour } from '../lib/jours.js';
-import { capturerEtEncaisser, libererPaiement, denouerCommandeAPayer } from '../lib/reglement.js';
+import { capturerEtEncaisser, libererPaiement, denouerCommandeAPayer,
+  paiementVivantCommande, rembourserCommande } from '../lib/reglement.js';
 import { paiementDisponible } from '../lib/paiement.js';
 
 export const salonCommandesRouter = Router();
@@ -85,6 +86,15 @@ salonCommandesRouter.get('/salon/commandes', exigerAdmin, async (req, res, next)
 salonCommandesRouter.post('/salon/commandes/:id/statut', exigerAdmin, verifierCsrf, async (req, res, next) => {
   try {
     if (STATUTS.includes(req.body.statut)) {
+      // Annuler depuis le menu laisserait l'argent du client pris ou
+      // bloqué : ces cas passent par les boutons de la colonne caisse.
+      const p = await paiementVivantCommande(req.params.id);
+      if (req.body.statut === 'annulee' && p && p.statut !== 'a_confirmer') {
+        return redirigerRetour(req, res, '/salon/commandes?erreur=' + encodeURIComponent(
+          p.statut === 'capture'
+            ? 'Cette commande est payée en ligne : utilisez « Rembourser » pour l\'annuler.'
+            : 'Une empreinte est prise sur cette commande : utilisez « Libérer » pour l\'annuler.'));
+      }
       await executer(`UPDATE commandes SET statut = $1 WHERE id = $2`, [req.body.statut, req.params.id]);
     }
     redirigerRetour(req, res, '/salon/commandes');
@@ -127,6 +137,17 @@ salonCommandesRouter.post('/salon/paiements/:id/capturer', exigerAdmin, verifier
       return redirigerRetour(req, res, '/salon/commandes?erreur=' + encodeURIComponent(r.erreur));
     }
     redirigerRetour(req, res, '/salon/commandes?info=' + encodeURIComponent('Empreinte débitée.'));
+  } catch (err) { next(err); }
+});
+
+/** Rembourser une commande payée en ligne, et l'annuler. */
+salonCommandesRouter.post('/salon/paiements/:id/rembourser', exigerAdmin, verifierCsrf, async (req, res, next) => {
+  try {
+    const r = await rembourserCommande(req.params.id);
+    if (r.erreur) {
+      return redirigerRetour(req, res, '/salon/commandes?erreur=' + encodeURIComponent(r.erreur));
+    }
+    redirigerRetour(req, res, '/salon/commandes?info=' + encodeURIComponent('Commande remboursée et annulée.'));
   } catch (err) { next(err); }
 });
 

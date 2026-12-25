@@ -107,7 +107,7 @@ export function emailConfirmationReservation({ client, reference, dateLisible, h
   };
 }
 
-export function emailConfirmationCommande({ client, reference, dateLisible, heure, lignes, totalCents }) {
+export function emailConfirmationCommande({ client, reference, dateLisible, heure, lignes, totalCents, paiementEnLigne = false }) {
   const items = lignes.map(l =>
     `<tr><td style="padding:3px 16px 3px 0;">${l.quantite} × ${l.nom}</td><td style="padding:3px 0;text-align:right;">${euros(l.prix_cents * l.quantite)}</td></tr>`
   ).join('');
@@ -121,7 +121,9 @@ export function emailConfirmationCommande({ client, reference, dateLisible, heur
             <td style="padding:8px 0 0;text-align:right;font-weight:bold;border-top:1px solid #e5ddd3;">${euros(totalCents)}</td></tr>
       </table>
       <table style="margin-top:16px;">${ligne('Référence', reference)}${ligne('Retrait', `${dateLisible} à ${heure}`)}</table>
-      <p>Règlement sur place au retrait, sauf paiement en ligne déjà effectué. Nous vous préviendrons si la commande ne peut pas être honorée.</p>
+      <p>${paiementEnLigne
+        ? 'Elle part en cuisine dès que votre paiement en ligne est accepté : vous recevrez alors un second email.'
+        : 'Règlement sur place au retrait.'} Nous vous préviendrons si la commande ne peut pas être honorée.</p>
     `),
   };
 }

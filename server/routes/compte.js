@@ -5,7 +5,7 @@ import { dateValide } from '../lib/validate.js';
 import { euros } from '../lib/money.js';
 import { libelleJourCourt, aujourdHui as aujourdHuiParis } from '../lib/jours.js';
 import { paiementDisponible } from '../lib/paiement.js';
-import { annulerCommandeDuClient } from '../lib/reglement.js';
+import { annulerCommandeDuClient, annulableParClient, limiteAnnulationLisible, fraisAnnulation } from '../lib/reglement.js';
 import {
   elargirSession, detruireSession,
   enregistrerTentative, tropDeTentatives, reinitialiserTentatives, MINUTES_BLOCAGE,
@@ -27,11 +27,6 @@ const LIBELLES_CMD = {
   vue: 'En cuisine', en_preparation: 'En préparation', prete: 'Prête',
   retiree: 'Retirée', encaissee: 'Payée', annulee: 'Annulée',
 };
-
-// Une commande payée est aussi définitive qu'une commande annulée : elle a
-// crédité la cagnotte, l'annuler depuis l'espace client laisserait un gain
-// sans contrepartie.
-const CMD_TERMINEE = ['annulee', 'retiree', 'encaissee'];
 
 compteRouter.get('/compte/connexion', (req, res) => {
   if (req.session.role === 'client') return res.redirect('/compte');
@@ -84,7 +79,9 @@ compteRouter.get('/compte', exigerClient, async (req, res, next) => {
       annulable: r.statut !== 'annulee' && r.statut !== 'honoree' && r.date >= aujourdHui,
     }));
     const commandesBrutes = await query(
-      `SELECT * FROM commandes WHERE client_id = $1 ORDER BY date DESC, heure DESC`, [client.id]
+      `SELECT *, EXISTS (SELECT 1 FROM paiements p WHERE p.commande_id = commandes.id
+                      AND p.mode = 'immediat' AND p.statut = 'capture') AS payee_en_ligne
+         FROM commandes WHERE client_id = $1 ORDER BY date DESC, heure DESC`, [client.id]
     );
     // Les deux circuits ne se mélangent pas dans l'affichage : une commande
     // à emporter s'annule et se retire, une commande servie à table fait
@@ -93,12 +90,9 @@ compteRouter.get('/compte', exigerClient, async (req, res, next) => {
       .filter(c => c.type !== 'sur_place')
       .map(c => ({
         ...c,
-        // Tant que la commande n'est ni retirée, ni réglée, ni déjà
-        // annulée, le client peut l'annuler — quelle que soit la date de
-        // retrait. La condition « retrait à venir » qui était ici laissait
-        // sans issue toute commande en attente dont l'heure était passée :
-        // le bouton disparaissait, et il ne restait qu'à appeler.
-        annulable: !CMD_TERMINEE.includes(c.statut),
+        annulable: annulableParClient(c),
+        annulableJusqua: limiteAnnulationLisible(c),
+        fraisCents: c.payee_en_ligne ? fraisAnnulation(c.total_cents) : 0,
         // Une commande restée 'a_payer' n'est pas partie en cuisine : elle
         // attend sa carte, et c'est ici que le client peut reprendre là où
         // il s'était arrêté plutôt que de tout ressaisir.
@@ -155,13 +149,15 @@ compteRouter.post('/compte/commandes/:id/annuler', exigerClient, verifierCsrf, a
       const client = await une(`SELECT prenom, nom FROM clients WHERE id = $1`, [req.clientId]);
       await notifier({
         type: 'annulation_commande',
-        titre: `Commande annulée — ${euros(annulee.total_cents)}`,
+        titre: `Commande annulée${r.remboursee ? ' et remboursée' : ''} — ${euros(annulee.total_cents)}`,
         detail: `${client.prenom} ${client.nom} · retrait ${quand(annulee.date, annulee.heure)} · ${annulee.reference}`,
         lien: `/salon/commandes?date=${annulee.date}`,
       });
     }
     res.redirect('/compte?msg=' + encodeURIComponent(
-      r.empreinteRendue
+      r.remboursee
+        ? `Commande annulée. ${euros(r.renduCents)} vous sont remboursés (frais d'annulation : ${euros(r.fraisCents)}). Votre banque peut mettre quelques jours à créditer votre compte.`
+      : r.empreinteRendue
         ? 'Commande annulée. Le montant réservé sur votre carte est rendu ; votre banque peut mettre un à deux jours à le faire disparaître de votre relevé.'
         : 'Commande annulée.'));
   } catch (err) { next(err); }

@@ -60,6 +60,7 @@ async function pageCommande(req, res, extra = {}) {
     categories: await chargerCarte(), euros,
     erreurGenerale: null, erreurs: {}, erreurConnexion: null,
     aujourdHui: aujourdHui(),
+    paiementEnLigne: paiementDisponible(),
     client: await clientDeSession(req.session),
     session: req.session, csrfToken: res.locals.csrfToken,
     ...extra,
@@ -147,8 +148,8 @@ commandeRouter.post('/commander', verifierCsrf, async (req, res, next) => {
     const reference = genererReference('CMD');
     // Tant que le paiement en ligne n'est pas activé, rien ne change : la
     // commande part directement en cuisine comme avant. Une fois les clés
-    // Stripe posées, elle attend son empreinte en 'a_payer' — statut que la
-    // cuisine ignore — et n'en sort qu'une fois la carte enregistrée.
+    // Stripe posées, elle attend son paiement en 'a_payer' — statut que la
+    // cuisine ignore — et n'en sort qu'une fois la carte débitée.
     const aRegler = paiementDisponible();
     await transaction(async (t) => {
       const commande = await t.une(
@@ -166,7 +167,7 @@ commandeRouter.post('/commander', verifierCsrf, async (req, res, next) => {
     });
 
     // Une commande pas encore payée ne réveille personne au salon : la
-    // notification part du webhook, quand l'empreinte est prise. Sans quoi
+    // notification part du webhook, quand la carte est débitée. Sans quoi
     // chaque panier abandonné à l'écran de paiement sonnerait en cuisine.
     if (!aRegler) {
       const nbPlats = panier.lignes.reduce((n, l) => n + l.quantite, 0);
@@ -182,7 +183,7 @@ commandeRouter.post('/commander', verifierCsrf, async (req, res, next) => {
     // passe, pas seulement une fois réglée.
     const { sujet, html } = emailConfirmationCommande({
       client, reference, dateLisible: dateLongue(b.date), heure: b.heure,
-      lignes: panier.lignes, totalCents: panier.total,
+      lignes: panier.lignes, totalCents: panier.total, paiementEnLigne: aRegler,
     });
     await envoyerEmail({ a: client.email, sujet, html });
 

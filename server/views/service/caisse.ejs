@@ -40,14 +40,16 @@
           <span><%= cmd.reference %> · retrait <%= cmd.heure %></span>
           <strong><%= euros(cmd.total_cents) %></strong>
         </div>
-        <% if (client.cagnotte_cents > 0) { %>
+        <% if (cmd.payee_en_ligne) { %>
+          <div class="alerte alerte--ok"><strong>Déjà payée en ligne</strong> — ne rien encaisser.</div>
+        <% } else if (client.cagnotte_cents > 0) { %>
           <div class="field">
             <label for="cag-<%= cmd.id %>">Régler avec la cagnotte (max <%= euros(Math.min(client.cagnotte_cents, cmd.total_cents)) %>)</label>
             <input type="text" id="cag-<%= cmd.id %>" name="cagnotte" inputmode="decimal"
                    placeholder="0" autocomplete="off">
           </div>
         <% } %>
-        <button type="submit" class="btn btn--bloc">Encaisser <%= euros(cmd.total_cents) %></button>
+        <button type="submit" class="btn btn--bloc"><%= cmd.payee_en_ligne ? 'Remise au client' : 'Encaisser ' + euros(cmd.total_cents) %></button>
       </form>
     <% }) %>
   <% } %>

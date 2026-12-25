@@ -572,9 +572,8 @@ tbody tr:last-child td{border-bottom:0}
       <h2>Le paiement en ligne</h2>
       <span class="pour-qui">Direction, caisse</span>
       <p>Une commande à emporter passée sur le site demande désormais une carte
-         <strong>avant</strong> de partir en cuisine. Rien n'est débité à ce
-         moment-là&nbsp;: le montant est simplement réservé sur le compte du client,
-         comme le fait un hôtel. C'est l'<strong>empreinte</strong>.</p>
+         <strong>avant</strong> de partir en cuisine. Elle est
+         <strong>débitée tout de suite</strong>, comme tout paiement fait sur le site.</p>
 
       <div class="encart">
         <span class="encart__quoi">Tant que Stripe n'est pas branché</span>
@@ -586,8 +585,8 @@ tbody tr:last-child td{border-bottom:0}
       <h3>Ce que voit le client</h3>
       <ol class="marches">
         <li>Il compose sa commande et valide comme avant.</li>
-        <li>Un écran lui demande sa carte, en précisant que rien ne sera débité avant
-            le retrait.</li>
+        <li>Un écran lui demande sa carte, en précisant qu'elle est débitée
+            immédiatement.</li>
         <li>Une fois la carte acceptée, la commande part en cuisine et vous êtes
             prévenu.</li>
       </ol>
@@ -596,30 +595,32 @@ tbody tr:last-child td{border-bottom:0}
          reprendre depuis son espace sans tout ressaisir.</p>
 
       <h3>Au retrait</h3>
-      <p>Sur l'écran <strong>Commandes</strong>, une commande dont l'empreinte est prise
-         affiche «&nbsp;Empreinte de X&nbsp;€ prise&nbsp;» et deux boutons&nbsp;:</p>
+      <p>Sur l'écran <strong>Commandes</strong> comme à la <strong>caisse</strong>, la
+         commande affiche «&nbsp;Payée en ligne&nbsp;»&nbsp;: il n'y a rien à
+         encaisser.</p>
       <ul class="simple">
-        <li><strong>Débiter</strong> quand le client vient chercher sa commande. Si vous
-            renseignez un montant de cagnotte, il est déduit&nbsp;: on ne prend sur la
-            carte que la différence, et le reste lui est rendu automatiquement.</li>
-        <li><strong>Libérer</strong> si personne n'est venu et que vous ne souhaitez
-            rien facturer. L'argent est rendu, la commande est annulée.</li>
+        <li><strong>Remise au client</strong> quand il vient la chercher. C'est ce qui
+            clôt la commande, la compte dans le chiffre d'affaires et crédite sa
+            fidélité.</li>
+        <li><strong>Rembourser</strong> si vous ne pouvez pas l'honorer. L'argent est
+            rendu en entier, sans frais, et la commande annulée.</li>
       </ul>
-      <div class="encart encart--attention">
-        <span class="encart__quoi">Une empreinte ne dure pas indéfiniment</span>
-        <p>Au bout d'environ <strong>sept jours</strong>, une empreinte tombe d'elle-même
-           et l'argent n'est plus réservé. Passé ce délai, il n'y a plus rien à débiter
-           — tranchez avant.</p>
-      </div>
-      <p>Une fois débitée, l'empreinte ne se libère plus&nbsp;: rendre l'argent après
-         l'avoir pris passe par un remboursement, à faire depuis le tableau de bord
-         Stripe.</p>
+
+      <h3>Annulation par le client</h3>
+      <p>Le client annule lui-même et il est remboursé automatiquement, moins
+         <strong>3&nbsp;% de frais (minimum 0,50&nbsp;€)</strong>, jusqu'à la fin de la demi-journée qui précède son retrait&nbsp;:</p>
+      <ul class="simple">
+        <li><strong>Retrait le soir</strong> (à partir de 15&nbsp;h)&nbsp;: jusqu'à
+            15&nbsp;h le jour même.</li>
+        <li><strong>Retrait le midi</strong>&nbsp;: jusqu'à la veille, minuit.</li>
+      </ul>
+      <p>Passé ce délai, la cuisine est engagée&nbsp;: la commande est due.</p>
 
       <h3>Régler depuis son téléphone</h3>
       <p>Dans son espace, le client peut aussi régler lui-même&nbsp;: une commande à
          emporter en attente, ou <strong>l'addition de la table où il est
          installé</strong>, sans attendre que quelqu'un passe avec le terminal. Le
-         débit est immédiat dans ce cas, et l'addition se ferme toute seule — la table
+         débit est immédiat, et l'addition se ferme toute seule — la table
          se libère sans que vous ayez à intervenir.</p>
       <p>La cagnotte reste utilisable au comptoir, comme avant. Elle ne s'applique pas
          encore au règlement en ligne.</p>

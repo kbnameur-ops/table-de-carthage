@@ -147,8 +147,9 @@
             <td data-l="Référence"><%= c.reference %></td>
             <td data-l="Retrait"><%= libelleJourCourt(c.date) %> à <%= c.heure %></td>
             <td data-l="Total"><%= euros(c.total_cents) %></td>
-            <td data-l="Statut"><span class="badge badge--<%= c.statut.replace('_','') %>"><%= libellesStatutCmd[c.statut] %></span></td>
-            <td class="cellule-action"><% if ((paiementActif && c.aRegler) || c.annulable) { %>
+            <td data-l="Statut"><span class="badge badge--<%= c.statut.replace('_','') %>"><%= libellesStatutCmd[c.statut] %></span><% if (c.payee_en_ligne && c.statut !== 'encaissee' && c.statut !== 'annulee') { %><br><small>Payée en ligne</small><% } %></td>
+            <td class="cellule-action"><% if (c.annulable && !c.aRegler) { %><small>Annulation possible (limite : <%= c.annulableJusqua %>)</small><% } %>
+            <% if ((paiementActif && c.aRegler) || c.annulable) { %>
               <div class="btn-row btn-row--serree" style="margin:0">
                 <% if (paiementActif && c.aRegler) { %>
                   <%# La commande existe mais attend sa carte : le client
@@ -159,7 +160,7 @@
                   </form>
                 <% } %>
                 <% if (c.annulable) { %>
-                  <form method="post" action="/compte/commandes/<%= c.id %>/annuler" onsubmit="return confirm('Annuler cette commande ?')">
+                  <form method="post" action="/compte/commandes/<%= c.id %>/annuler" onsubmit="return confirm('Annuler cette commande ?<%= c.payee_en_ligne ? ' ' + euros(c.total_cents - c.fraisCents) + ' vous seront rendus, après ' + euros(c.fraisCents) + ' de frais d\\\'annulation.' : '' %>')">
                     <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                     <button type="submit" class="btn btn--danger btn--sm">Annuler</button>
                   </form>

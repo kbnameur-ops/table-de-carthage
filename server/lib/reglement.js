@@ -1,10 +1,11 @@
 import { une, query, executer, transaction } from '../db.js';
 import {
-  creerIntention, recupererSecret, capturer, liberer, paiementDisponible,
+  creerIntention, recupererSecret, capturer, liberer, rembourser, paiementDisponible,
   creerClientStripe, definirEnregistrement, etatIntention, paiementSimule,
 } from './paiement.js';
 import { encaisserCommande, encaisserTablee } from './encaissement.js';
 import { additionDeTablee } from './tablees.js';
+import { aujourdHui, heureParis, libelleJourCourt } from './jours.js';
 
 /** Le règlement : ce qui relie une intention de paiement Stripe à une
  *  commande ou à une addition, et ce qui se passe quand elle aboutit.
@@ -99,37 +100,56 @@ export async function paiementVivantTablee(tableeId) {
   )) ?? null;
 }
 
-/** Ouvre — ou retrouve — le paiement d'une commande à emporter.
+/** La clé d'idempotence d'une nouvelle tentative.
+ *
+ *  Le numéro de tentative en fait partie : sans lui, Stripe rendrait à la
+ *  deuxième tentative du même montant l'intention close de la première, et
+ *  plus rien ne serait payable. Deux requêtes simultanées comptent la même
+ *  chose et retombent donc bien sur une seule intention. */
+async function cleDeTentative(prefixe, colonne, id, montantCents) {
+  const { n } = await une(
+    `SELECT COUNT(*)::int AS n FROM paiements WHERE ${colonne} = $1`, [id]);
+  return `${prefixe}-${id}-${montantCents}-immediat-${n}`;
+}
+
+/** Ouvre — ou retrouve — le paiement d'une commande à emporter, en débit
+ *  immédiat comme tout paiement fait sur le site.
  *
  *  Retrouver plutôt que recréer est la moitié du travail : un client qui
  *  recharge la page de paiement, ou qui y revient depuis son espace, doit
- *  retomber sur la même empreinte. En créer une seconde bloquerait deux
- *  fois le montant sur sa carte. */
-export async function ouvrirPaiementCommande(commandeId, { mode = 'empreinte' } = {}) {
+ *  retomber sur la même intention. En créer une seconde pourrait le débiter
+ *  deux fois.
+ *
+ *  `devenu` signale que c'est cette lecture qui a découvert le paiement
+ *  abouti : à l'appelant de prévenir le salon, le webhook ne le fera plus. */
+export async function ouvrirPaiementCommande(commandeId) {
   if (!paiementDisponible()) return { erreur: 'Le paiement en ligne n\'est pas activé.' };
 
   const reste = await resteAPayerCommande(commandeId);
   if (reste.erreur) return reste;
   if (reste.montantCents <= 0) return { erreur: 'Il n\'y a rien à régler sur cette commande.' };
 
-  const existant = await paiementVivantCommande(commandeId);
-  if (existant) {
-    // Une empreinte déjà autorisée n'a pas à être repayée.
-    if (existant.statut !== 'a_confirmer') return { paiement: existant, dejaRegle: true };
-    if (existant.montant_cents === reste.montantCents && existant.intention_id) {
-      return { paiement: existant, secretClient: await recupererSecret(existant.intention_id) };
+  const vivant = await paiementVivantCommande(commandeId);
+  if (vivant) {
+    const { paiement: existant, devenu } = await reconcilierPaiement(vivant);
+    if (existant.statut === 'autorise' || existant.statut === 'capture') {
+      return { paiement: existant, dejaRegle: true, devenu };
     }
-    // Le montant a changé (cagnotte posée entre-temps) : l'ancienne
-    // intention ne vaut plus rien, on la laisse tomber et on repart.
-    await executer(
-      `UPDATE paiements SET statut = 'echoue', echec_motif = 'montant obsolète' WHERE id = $1`,
-      [existant.id]
-    );
+    if (existant.statut === 'a_confirmer') {
+      if (existant.mode === 'immediat' && existant.montant_cents === reste.montantCents && existant.intention_id) {
+        return { paiement: existant, secretClient: await recupererSecret(existant.intention_id) };
+      }
+      // Montant changé, ou empreinte ouverte avant le passage au débit
+      // immédiat : on la ferme aussi chez Stripe, sinon un onglet resté
+      // ouvert pourrait encore la confirmer en plus de la nouvelle.
+      const clos = await clorePaiement(existant, 'remplacé par un nouveau paiement');
+      if (clos.erreur) return clos;
+    }
   }
 
   const intention = await creerIntention({
-    montantCents: reste.montantCents, mode,
-    cle: `cmd-${commandeId}-${reste.montantCents}-${mode}`,
+    montantCents: reste.montantCents, mode: 'immediat',
+    cle: await cleDeTentative('cmd', 'commande_id', commandeId, reste.montantCents),
     description: `Commande ${reste.commande.reference} — La Table de Carthage`,
     metadonnees: { commande_id: String(commandeId), reference: reste.commande.reference },
     clientStripeId: await ficheStripeDuClient(reste.commande.client_id),
@@ -137,8 +157,8 @@ export async function ouvrirPaiementCommande(commandeId, { mode = 'empreinte' } 
 
   const paiement = await une(
     `INSERT INTO paiements (client_id, commande_id, montant_cents, mode, intention_id)
-     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-    [reste.commande.client_id, commandeId, reste.montantCents, mode, intention.id]
+     VALUES ($1, $2, $3, 'immediat', $4) RETURNING *`,
+    [reste.commande.client_id, commandeId, reste.montantCents, intention.id]
   );
   return { paiement, secretClient: intention.secretClient };
 }
@@ -171,7 +191,7 @@ export async function ouvrirPaiementTablee(tableeId) {
 
   const intention = await creerIntention({
     montantCents: addition.total, mode: 'immediat',
-    cle: `tab-${tableeId}-${addition.total}`,
+    cle: await cleDeTentative('tab', 'tablee_id', tableeId, addition.total),
     description: `Addition table — La Table de Carthage`,
     metadonnees: { tablee_id: String(tableeId) },
     clientStripeId: await ficheStripeDuClient(tablee.client_id),
@@ -215,7 +235,7 @@ export async function ouvrirPaiementEvenement(reservationId) {
 
   const intention = await creerIntention({
     montantCents: r.total_cents, mode: 'immediat',
-    cle: `evt-${reservationId}-${r.total_cents}`,
+    cle: await cleDeTentative('evt', 'evenement_reservation_id', reservationId, r.total_cents),
     description: `${r.titre} — ${r.places} place${r.places > 1 ? 's' : ''} — La Table de Carthage`,
     metadonnees: { evenement_reservation_id: String(reservationId), reference: r.reference },
     clientStripeId: await ficheStripeDuClient(r.client_id),
@@ -313,15 +333,30 @@ export async function reconcilierPaiement(paiement) {
   if (!etat) return { paiement, changement: false };
 
   const suite = suiteDeLetatStripe(etat.statut);
-  if (!suite) return { paiement, changement: false };
+  // `refuse` : la carte a été refusée et Stripe en attend une autre.
+  if (!suite) return { paiement, changement: false, refuse: etat.statut === 'requires_payment_method' };
 
   const r = suite === 'autorise' ? await marquerAutorise(paiement.intention_id)
-          : suite === 'capture'  ? await marquerPayeEtEncaisser(paiement.intention_id)
+          : suite === 'capture'  ? await marquerPaye(paiement.intention_id)
           :                        await marquerEchoue(paiement.intention_id, 'annulé chez Stripe');
   return { paiement: r.paiement ?? paiement, changement: !r.ignore, devenu: suite };
 }
 
-/** Le paiement a échoué (carte refusée, authentification abandonnée). La
+/** Une carte vient d'être refusée. Ce n'est PAS la fin du paiement : chez
+ *  Stripe l'intention reste ouverte, et le client peut essayer une autre
+ *  carte sur la même page. On garde donc le paiement vivant et on note
+ *  seulement le motif — le classer échoué ferait ignorer la tentative
+ *  suivante, débitée chez Stripe mais jamais partie en cuisine. */
+export async function noterRefus(intentionId, motif = '') {
+  const p = await une(
+    `UPDATE paiements SET echec_motif = $2
+      WHERE intention_id = $1 AND statut = 'a_confirmer' RETURNING *`,
+    [intentionId, String(motif).slice(0, 300)]
+  );
+  return p ? { paiement: p } : { ignore: true };
+}
+
+/** L'intention est close chez Stripe : ce paiement n'aboutira plus. La
  *  commande reste 'a_payer' : elle n'ira pas en cuisine, et le client peut
  *  retenter depuis son espace sans que rien ne soit perdu. */
 export async function marquerEchoue(intentionId, motif = '') {
@@ -375,6 +410,9 @@ export async function denouerCommandeAPayer(commandeId, action) {
     // Une empreinte DÉJÀ autorisée ne se dénoue pas ici : il y a de
     // l'argent bloqué sur la carte du client, et le rendre ou le prendre
     // est l'arbitrage « Débiter / Libérer », pas ce bouton-ci.
+    if (relu.statut === 'capture') {
+      return { erreur: 'Le client vient de payer en ligne : la commande est partie en cuisine.' };
+    }
     if (relu.statut !== 'a_confirmer') {
       return { erreur: 'Une empreinte est déjà prise : utilisez Débiter ou Libérer.' };
     }
@@ -428,7 +466,8 @@ export async function capturerEtEncaisser(paiementId, { remiseCents = 0 } = {}) 
 export async function libererPaiement(paiementId, { annulerCommande = true } = {}) {
   const p = await une(`SELECT * FROM paiements WHERE id = $1`, [paiementId]);
   if (!p) return { erreur: 'Paiement introuvable.' };
-  if (p.statut === 'capture') return { erreur: 'Ce paiement est déjà débité : il faut le rembourser depuis Stripe.' };
+  if (p.statut === 'capture') return { erreur: 'Ce paiement est déjà débité : il faut le rembourser.' };
+  if (p.statut === 'rembourse') return { erreur: 'Ce paiement est déjà remboursé.' };
   if (p.statut === 'libere') return { erreur: 'Cette empreinte est déjà libérée.' };
 
   await liberer(p.intention_id);
@@ -442,6 +481,45 @@ export async function libererPaiement(paiementId, { annulerCommande = true } = {
     );
   }
   return { paiement: await une(`SELECT * FROM paiements WHERE id = $1`, [p.id]) };
+}
+
+/** Les frais retenus quand le client annule : 3 %, au moins 0,50 €. Ils
+ *  couvrent la commission bancaire, qui n'est pas rendue au restaurant.
+ *  Jamais plus que ce qui a été payé. */
+export function fraisAnnulation(montantCents) {
+  return Math.min(montantCents, Math.max(50, Math.round(montantCents * 0.03)));
+}
+
+/** Rembourse une commande payée en ligne et l'annule. Appelé par
+ *  le salon, ou par l'annulation du client quand elle est permise.
+ *
+ *  Stripe d'abord, la base ensuite, comme pour le débit : ne jamais écrire
+ *  « remboursé » avant que l'argent ne soit réellement rendu. Une commande
+ *  déjà remise a crédité la cagnotte, elle ne se rembourse pas ici. */
+export async function rembourserCommande(paiementId, { fraisCents = 0 } = {}) {
+  const p = await une(`SELECT * FROM paiements WHERE id = $1`, [paiementId]);
+  if (!p || !p.commande_id) return { erreur: 'Paiement introuvable.' };
+  if (p.statut === 'rembourse') return { erreur: 'Ce paiement est déjà remboursé.' };
+  if (p.statut !== 'capture') return { erreur: 'Rien n\'a été débité sur ce paiement.' };
+  const c = await une(`SELECT statut FROM commandes WHERE id = $1`, [p.commande_id]);
+  if (c.statut === 'encaissee') {
+    return { erreur: 'Cette commande a déjà été remise au client : remboursez-la depuis Stripe.' };
+  }
+
+  const rendu = p.capture_cents - Math.max(0, fraisCents);
+  try {
+    if (rendu > 0) await rembourser(p.intention_id, rendu);
+  } catch (err) {
+    console.error('Remboursement refusé par Stripe :', p.intention_id, err?.message);
+    return { erreur: 'Stripe a refusé le remboursement. Rien n\'a changé ; réessayez ou passez par votre tableau de bord Stripe.' };
+  }
+  return transaction(async (t) => {
+    const paiement = await t.une(
+      `UPDATE paiements SET statut = 'rembourse', rembourse_le = now(), rembourse_cents = $2
+        WHERE id = $1 RETURNING *`, [p.id, Math.max(0, rendu)]);
+    await t.executer(`UPDATE commandes SET statut = 'annulee' WHERE id = $1`, [p.commande_id]);
+    return { paiement };
+  });
 }
 
 /** Ferme un paiement qui n'aboutira pas — en base ET chez Stripe.
@@ -463,7 +541,7 @@ async function clorePaiement(paiement, motif) {
   const { paiement: p } = await reconcilierPaiement(paiement);
 
   if (p.statut === 'capture') {
-    return { erreur: 'Cette commande a déjà été débitée. Contactez le restaurant pour un remboursement.' };
+    return { erreur: 'Cette commande vient d\'être payée. Rechargez la page.' };
   }
   if (p.statut === 'autorise') {
     const r = await libererPaiement(p.id, { annulerCommande: false });
@@ -488,17 +566,40 @@ async function clorePaiement(paiement, motif) {
   return { paiement: await une(`SELECT * FROM paiements WHERE id = $1`, [p.id]), empreinteRendue: false };
 }
 
-/** Le client annule sa commande depuis son espace.
- *
- *  Depuis que le paiement est actif, annuler ne peut plus se réduire à
- *  changer un statut : une commande à emporter en attente a, par
- *  construction, une empreinte vivante sur la carte du client. La laisser
- *  debout bloquerait son argent pendant environ sept jours — pour une
- *  commande qu'il vient lui-même d'annuler. L'empreinte est donc rendue
- *  d'abord, et c'est Stripe qui fait foi.
- *
- *  Un paiement déjà débité ne s'annule pas ici : rendre l'argent est un
- *  remboursement, pas une annulation, et cela se décide au restaurant. */
+/** La fin du service du midi. Le restaurant sert en continu : aucun horaire
+ *  enregistré ne sépare le midi du soir, c'est donc ici que ça se décide. */
+export const FIN_DU_MIDI = '15:00';
+
+/** Jusqu'à quand le client peut annuler : jusqu'à la fin de la
+ *  demi-journée qui précède celle du retrait.
+ *   — retrait le soir : le jour même, à la fin du service du midi ;
+ *   — retrait le midi : la veille au soir, à minuit.
+ *  Une fois dans la tranche du retrait, la cuisine est engagée et la
+ *  commande est due. Rend l'instant à partir duquel c'est trop tard. */
+export function limiteAnnulation({ date, heure }) {
+  return heure >= FIN_DU_MIDI ? `${date} ${FIN_DU_MIDI}` : `${date} 00:00`;
+}
+
+/** La même limite, dite au client. `null` si elle est déjà passée. */
+export function limiteAnnulationLisible(commande, instant = new Date()) {
+  if (`${aujourdHui(instant)} ${heureParis(instant)}` >= limiteAnnulation(commande)) return null;
+  return commande.heure >= FIN_DU_MIDI
+    ? `${commande.date === aujourdHui(instant) ? "aujourd'hui" : `le ${libelleJourCourt(commande.date)}`} à ${FIN_DU_MIDI.replace(':', 'h')}`
+    : 'la veille du retrait à minuit';
+}
+
+/** Une commande jamais payée ('a_payer') n'a rien engagé : le client peut
+ *  toujours y renoncer. */
+export function annulableParClient(commande, instant = new Date()) {
+  if (['annulee', 'retiree', 'encaissee'].includes(commande.statut)) return false;
+  return commande.statut === 'a_payer' || limiteAnnulationLisible(commande, instant) !== null;
+}
+
+const REFUS_TROP_TARD =
+  'Le délai d\'annulation est passé : votre commande est engagée en cuisine.';
+
+/** Le client annule sa commande depuis son espace. L'argent suit : une
+ *  commande payée est remboursée moins les frais d'annulation, une ancienne empreinte est rendue. */
 export async function annulerCommandeDuClient(commandeId, clientId) {
   const c = await une(
     `SELECT * FROM commandes WHERE id = $1 AND client_id = $2`, [commandeId, clientId]);
@@ -506,40 +607,71 @@ export async function annulerCommandeDuClient(commandeId, clientId) {
   if (c.statut === 'annulee') return { erreur: 'Cette commande est déjà annulée.' };
   if (c.statut === 'encaissee') return { erreur: 'Cette commande est déjà réglée.' };
   if (c.statut === 'retiree') return { erreur: 'Cette commande a déjà été retirée.' };
+  if (!annulableParClient(c)) return { erreur: REFUS_TROP_TARD };
 
-  let empreinteRendue = false;
-  const p = await paiementVivantCommande(commandeId);
-  if (p) {
-    const r = await clorePaiement(p, 'commande annulée par le client');
-    if (r.erreur) return r;
-    empreinteRendue = r.empreinteRendue;
+  let empreinteRendue = false, remboursee = false, renduCents = 0, fraisCents = 0;
+  const vivant = await paiementVivantCommande(commandeId);
+  if (vivant) {
+    const { paiement: p } = await reconcilierPaiement(vivant);
+    if (p.statut === 'capture') {
+      // Le paiement vient peut-être d'aboutir à l'instant : la commande
+      // n'est alors plus 'a_payer', et le délai s'applique.
+      if (limiteAnnulationLisible(c) === null) return { erreur: REFUS_TROP_TARD };
+      fraisCents = fraisAnnulation(p.capture_cents);
+      const r = await rembourserCommande(p.id, { fraisCents });
+      if (r.erreur) {
+        return { erreur: "Le remboursement n'a pas pu se faire, votre commande n'est pas annulée. Appelez le restaurant." };
+      }
+      remboursee = true;
+      renduCents = r.paiement.rembourse_cents;
+    } else {
+      const r = await clorePaiement(p, 'commande annulée par le client');
+      if (r.erreur) return r;
+      empreinteRendue = r.empreinteRendue;
+    }
   }
 
   await executer(`UPDATE commandes SET statut = 'annulee' WHERE id = $1`, [commandeId]);
-  return { commande: await une(`SELECT * FROM commandes WHERE id = $1`, [commandeId]), empreinteRendue };
+  return {
+    commande: await une(`SELECT * FROM commandes WHERE id = $1`, [commandeId]),
+    empreinteRendue, remboursee, renduCents, fraisCents,
+  };
 }
 
-/** Un débit immédiat a réussi (règlement depuis l'espace client) : il n'y
- *  a rien à arbitrer, on encaisse dans la foulée. */
-export async function marquerPayeEtEncaisser(intentionId) {
-  const p = await une(
-    `UPDATE paiements SET statut = 'capture', capture_cents = montant_cents, capture_le = now()
-      WHERE intention_id = $1 AND statut IN ('a_confirmer','autorise') RETURNING *`,
-    [intentionId]
-  );
+/** Un débit immédiat a réussi.
+ *
+ *  Trois cibles, trois suites. Une addition de table s'encaisse et se ferme.
+ *  Une place de soirée devient acquise. Une commande à emporter, elle, part
+ *  en CUISINE : payée ne veut pas dire servie. La marquer 'encaissee' ici la
+ *  ferait disparaître du passe avant même d'avoir été préparée. Elle ne le
+ *  devient qu'à la remise au client, qui crédite aussi la fidélité.
+ *
+ *  'echoue' est accepté en entrée : si Stripe dit que l'argent est pris,
+ *  c'est lui qui a raison, quoi que notre base ait cru. */
+export async function marquerPaye(intentionId) {
+  const p = await transaction(async (t) => {
+    const paye = await t.une(
+      `UPDATE paiements SET statut = 'capture', capture_cents = montant_cents, capture_le = now(), echec_motif = ''
+        WHERE intention_id = $1 AND statut IN ('a_confirmer','autorise','echoue') RETURNING *`,
+      [intentionId]
+    );
+    if (paye?.commande_id) {
+      await t.executer(
+        `UPDATE commandes SET statut = 'en_attente' WHERE id = $1 AND statut = 'a_payer'`,
+        [paye.commande_id]);
+    }
+    return paye;
+  });
   if (!p) return { ignore: true };
 
-  // Trois cibles possibles, trois suites différentes. Une place de soirée
-  // ne passe pas par l'encaissement : il n'y a ni cuisine ni addition,
-  // seulement une place qui devient acquise.
   if (p.evenement_reservation_id) {
     const { confirmerReservation } = await import('./evenements.js');
     return { paiement: p, reservation: await confirmerReservation(p.evenement_reservation_id) };
   }
-  const enc = p.commande_id
-    ? await encaisserCommande(p.commande_id, { remiseCents: 0 })
-    : await encaisserTablee(p.tablee_id, { remiseCents: 0 });
-  return { paiement: p, encaissement: enc };
+  if (p.tablee_id) {
+    return { paiement: p, encaissement: await encaisserTablee(p.tablee_id, { remiseCents: 0 }) };
+  }
+  return { paiement: p };
 }
 
 /** Vrai si cet événement Stripe a déjà été traité. Stripe réémet un
@@ -553,6 +685,12 @@ export async function evenementDejaVu(id, type) {
     [id, type]
   );
   return !pose;
+}
+
+/** Oublie un événement dont le traitement a échoué, pour que la reprise de
+ *  Stripe soit réellement traitée au lieu d'être prise pour un doublon. */
+export async function oublierEvenement(id) {
+  await executer(`DELETE FROM paiement_evenements WHERE id = $1`, [id]);
 }
 
 /** Les empreintes autorisées qui approchent de leur expiration. Une

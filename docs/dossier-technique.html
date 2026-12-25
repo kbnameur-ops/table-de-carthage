@@ -533,32 +533,18 @@ server/views/*.ejs    gabarits</code></pre>
            n'apparaît. Déployer ce code ne change donc rien&nbsp;; c'est poser les clés
            qui l'allume.</p>
       </div>
-      <p>Deux gestes distincts, deux modes Stripe&nbsp;:</p>
-      <ul>
-        <li><strong>L'empreinte</strong> (<code>capture_method: manual</code>) sur une
-            commande à emporter&nbsp;: le montant est autorisé, donc bloqué sur la
-            carte, mais rien n'est débité. La commande naît en <code>a_payer</code> —
-            un statut que la cuisine ignore — et n'en sort que lorsque l'autorisation
-            arrive. Sans ce statut, un panier abandonné à l'écran de paiement ferait
-            travailler le piano pour rien.</li>
-        <li><strong>Le débit immédiat</strong> depuis l'espace client, pour régler une
-            commande déjà passée ou l'addition de la table où l'on est installé. Il n'y
-            a rien à arbitrer plus tard&nbsp;: l'encaissement suit dans la foulée.</li>
-      </ul>
-      <p>Une autorisation Stripe vit environ <strong>sept jours</strong>. Passé ce
-         délai elle tombe d'elle-même, et la commande reste impayée&nbsp;— d'où
-         <code>empreintesQuiExpirent()</code>, qui permet de les signaler avant.</p>
-
-      <h3>Capturer moins que ce qui a été autorisé</h3>
-      <p>Stripe accepte de ne débiter qu'une partie du montant autorisé, et c'est ce
-         qui réconcilie l'empreinte avec la cagnotte&nbsp;: on bloque 40&nbsp;€ à la
-         commande, le client règle 5&nbsp;€ en points au comptoir, on ne capture que
-         35&nbsp;€ et Stripe rend la différence. Le gain de fidélité porte alors sur les
-         35&nbsp;€ réellement payés, comme pour tout autre encaissement — la règle
-         « on gagne sur ce qui a été payé » vaut aussi quand une carte est dans la
-         boucle.</p>
-      <p>Si la cagnotte couvre la totalité, l'empreinte est <em>libérée</em> plutôt que
-         capturée à zéro, ce que Stripe refuserait.</p>
+      <p>Tout paiement fait sur le site est un <strong>débit immédiat</strong>. Une
+         commande à emporter naît en <code>a_payer</code>, un statut que la cuisine
+         ignore, et passe en <code>en_attente</code> quand le débit aboutit
+         (<code>marquerPaye()</code>). Elle ne devient <code>encaissee</code> qu'à la
+         remise au client, qui crédite la fidélité&nbsp;: payée ne veut pas dire
+         servie.</p>
+      <p>Annuler une commande payée, c'est la rembourser
+         (<code>rembourserCommande()</code>, statut <code>rembourse</code>). Le client ne
+         le peut que jusqu'à la demi-journée précédant le retrait
+         (<code>limiteAnnulation()</code>, coupure à <code>FIN_DU_MIDI</code>).</p>
+      <p>Le mode <code>empreinte</code> (capture manuelle) ne sert plus qu'à dénouer les
+         paiements pris avant ce choix.</p>
 
       <h3>Ce qui protège l'argent</h3>
       <ul>
@@ -566,8 +552,8 @@ server/views/*.ejs    gabarits</code></pre>
             est créée à partir des lignes relues en base. Un montant posté serait un
             moyen de payer une commande de 40&nbsp;€ avec un centime.</li>
         <li><strong>Un seul paiement vivant par commande</strong>, garanti par un index
-            unique partiel. Deux onglets ouverts créeraient sinon deux empreintes, et le
-            client verrait deux fois le montant bloqué sur son relevé.</li>
+            unique partiel. Deux onglets ouverts pourraient sinon débiter le
+            client deux fois.</li>
         <li><strong>Les webhooks sont idempotents.</strong> Stripe réémet jusqu'à
             recevoir un 2xx, et peut livrer deux fois même ensuite&nbsp;;
             <code>paiement_evenements</code> retient les identifiants déjà traités,

@@ -368,7 +368,9 @@ serviceRouter.get('/service/caisse', exigerService, async (req, res, next) => {
     const client = telephone ? await clientParTelephone(telephone) : null;
     const commandes = client
       ? await query(
-          `SELECT * FROM commandes
+          `SELECT *, EXISTS (SELECT 1 FROM paiements p WHERE p.commande_id = commandes.id
+                      AND p.mode = 'immediat' AND p.statut = 'capture') AS payee_en_ligne
+             FROM commandes
             WHERE client_id = $1 AND type = 'emporter' AND statut NOT IN ('annulee','encaissee')
             ORDER BY date, heure`,
           [client.id]
@@ -393,7 +395,7 @@ serviceRouter.post('/service/caisse/:id/encaisser', exigerService, verifierCsrf,
     const retour = '/service/caisse?tel=' + encodeURIComponent(req.body.telephone || '');
     if (resultat.erreur) return res.redirect(retour + '&erreur=' + encodeURIComponent(resultat.erreur));
 
-    const dit = [`Encaissé ${euros(resultat.aPayer)}`];
+    const dit = [resultat.dejaPaye ? 'Commande remise, déjà payée en ligne' : `Encaissé ${euros(resultat.aPayer)}`];
     if (resultat.remise) dit.push(`dont ${euros(resultat.remise)} de cagnotte`);
     if (resultat.gain) dit.push(`+${euros(resultat.gain)} de fidélité`);
     res.redirect(retour + '&info=' + encodeURIComponent(dit.join(' · ')));
