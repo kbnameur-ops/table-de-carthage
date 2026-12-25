@@ -159,7 +159,7 @@ evenementsRouter.get('/evenements/reglement/:reference', async (req, res, next) 
     const { clePublique, paiementSimule } = await import('../lib/paiement.js');
     res.render('paiement', {
       titre: 'Régler ma place', actif: '',
-      commande: null,
+      commande: null, soiree: true,
       lignes: [{ nom: `${resa.titre} — ${dateLongue(resa.date)}`, prix_cents: Math.round(resa.total_cents / resa.places), quantite: resa.places }],
       euros,
       montantCents: r.paiement.montant_cents,

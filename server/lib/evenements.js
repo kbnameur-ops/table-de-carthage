@@ -1,4 +1,4 @@
-import { une, query, executer, transaction } from '../db.js';
+import { une, query, transaction } from '../db.js';
 import { genererReference } from './reference.js';
 import { aujourdHui } from './jours.js';
 import { euros, versCents } from './money.js';
@@ -165,25 +165,51 @@ export async function confirmerReservation(reservationId) {
   );
 }
 
-export async function annulerReservation(reservationId, clientId = null) {
-  const r = await une(`SELECT * FROM evenement_reservations WHERE id = $1`, [reservationId]);
-  if (!r) return { erreur: 'Réservation introuvable.' };
-  if (clientId !== null && r.client_id !== clientId) return { erreur: 'Réservation introuvable.' };
-  if (r.statut === 'annulee') return { erreur: 'Cette réservation est déjà annulée.' };
-  if (r.statut === 'honoree') return { erreur: 'Cette soirée a déjà eu lieu.' };
+/** Le client demande à annuler. Rien n'est annulé ici : la place reste
+ *  prise jusqu'à la décision du salon. Une demande refusée ne se renvoie
+ *  pas en boucle — la suite se passe au téléphone. */
+export async function demanderAnnulation(reservationId, clientId, motif = '') {
+  const r = await une(
+    `UPDATE evenement_reservations r
+        SET annulation_demandee_le = now(), annulation_motif = $3
+       FROM evenements e
+      WHERE e.id = r.evenement_id AND r.id = $1 AND r.client_id = $2
+        AND r.statut = 'confirmee' AND r.annulation_demandee_le IS NULL AND e.date >= $4
+      RETURNING r.*, e.titre, e.date, e.heure`,
+    [reservationId, clientId, String(motif || '').trim().slice(0, 300), aujourdHui()]
+  );
+  return r ? { reservation: r }
+    : { erreur: 'Cette demande ne peut pas être envoyée. Appelez le restaurant.' };
+}
 
-  await executer(`UPDATE evenement_reservations SET statut = 'annulee' WHERE id = $1`, [reservationId]);
-  return { reservation: { ...r, statut: 'annulee' } };
+/** Le salon refuse la demande : la réservation tient, rien n'est rendu. */
+export async function refuserAnnulation(reservationId) {
+  const r = await une(
+    `UPDATE evenement_reservations SET annulation_refusee_le = now()
+      WHERE id = $1 AND statut = 'confirmee'
+        AND annulation_demandee_le IS NOT NULL AND annulation_refusee_le IS NULL
+      RETURNING *`, [reservationId]);
+  return r ? { reservation: r } : { erreur: 'Aucune demande en attente sur cette réservation.' };
+}
+
+/** Vrai si une demande d'annulation attend la décision du salon. */
+export function demandeEnAttente(r) {
+  return r.statut === 'confirmee' && !!r.annulation_demandee_le && !r.annulation_refusee_le;
 }
 
 /** Les réservations d'un événement, pour le salon. */
 export async function reservationsDe(evenementId) {
   return query(
-    `SELECT r.*, c.prenom, c.nom, c.telephone_saisi, c.email
+    `SELECT r.*, c.prenom, c.nom, c.telephone_saisi, c.email,
+            EXISTS (SELECT 1 FROM paiements p WHERE p.evenement_reservation_id = r.id
+                      AND p.statut = 'capture') AS payee_en_ligne,
+            (SELECT SUM(p.rembourse_cents)::int FROM paiements p
+              WHERE p.evenement_reservation_id = r.id AND p.statut = 'rembourse') AS rembourse_cents
        FROM evenement_reservations r
        JOIN clients c ON c.id = r.client_id
       WHERE r.evenement_id = $1
-      ORDER BY r.cree_le DESC`,
+      ORDER BY (r.statut = 'confirmee' AND r.annulation_demandee_le IS NOT NULL
+                AND r.annulation_refusee_le IS NULL) DESC, r.cree_le DESC`,
     [evenementId]
   );
 }
@@ -191,7 +217,7 @@ export async function reservationsDe(evenementId) {
 /** Les réservations d'un client, pour son espace. */
 export async function reservationsDuClient(clientId) {
   return query(
-    `SELECT r.*, e.titre, e.slug, e.date, e.heure
+    `SELECT r.*, e.titre, e.slug, e.date, e.heure, e.prix_texte
        FROM evenement_reservations r
        JOIN evenements e ON e.id = r.evenement_id
       WHERE r.client_id = $1
@@ -206,12 +232,15 @@ export async function evenementsDuSalon() {
     `SELECT e.*,
             COALESCE(r.vendues, 0)::int    AS places_vendues,
             COALESCE(r.encaisse, 0)::int   AS encaisse_cents,
+            COALESCE(r.demandes, 0)::int   AS demandes_annulation,
             COALESCE(p.nb_photos, 0)::int  AS nb_photos
        FROM evenements e
        LEFT JOIN (
          SELECT evenement_id,
                 SUM(places) FILTER (WHERE statut IN ('confirmee','honoree'))      AS vendues,
-                SUM(total_cents) FILTER (WHERE statut IN ('confirmee','honoree')) AS encaisse
+                SUM(total_cents) FILTER (WHERE statut IN ('confirmee','honoree')) AS encaisse,
+                COUNT(*) FILTER (WHERE statut = 'confirmee' AND annulation_demandee_le IS NOT NULL
+                                   AND annulation_refusee_le IS NULL) AS demandes
            FROM evenement_reservations GROUP BY evenement_id
        ) r ON r.evenement_id = e.id
        LEFT JOIN (

@@ -13,6 +13,8 @@ import {
 import { exigerClient, verifierCsrf } from '../middleware.js';
 import { notifier, quand } from '../lib/notifications.js';
 import { tableeOuverteDuClient, additionDeTablee } from '../lib/tablees.js';
+import { reservationsDuClient, demanderAnnulation, demandeEnAttente } from '../lib/evenements.js';
+import { envoyerEmail, emailNotificationInterne, contactInterne } from '../lib/email.js';
 import { mouvementsDe, transferer, tauxFidelite } from '../lib/fidelite.js';
 import { versCents } from '../lib/money.js';
 
@@ -99,13 +101,23 @@ compteRouter.get('/compte', exigerClient, async (req, res, next) => {
         aRegler: c.statut === 'a_payer',
       }));
 
+    // Une place jamais payée n'est pas une réservation : elle n'apparaît que
+    // si le paiement en ligne est coupé, où elle se règle sur place.
+    const soirees = (await reservationsDuClient(client.id))
+      .filter(s => s.statut !== 'a_payer' || !paiementDisponible())
+      .map(s => ({
+        ...s,
+        demandeEnCours: demandeEnAttente(s),
+        peutDemander: s.statut === 'confirmee' && !s.annulation_demandee_le && s.date >= aujourdHui,
+      }));
+
     // Si le client est attablé, son addition en cours passe devant tout le
     // reste : c'est ce qu'il vient consulter pendant le repas.
     const tablee = await tableeOuverteDuClient(client.id);
     const addition = tablee ? await additionDeTablee(tablee.id) : null;
 
     res.render('compte-tableau', {
-      client, reservations, commandes, tablee, addition, euros, libelleJourCourt,
+      client, reservations, soirees, commandes, tablee, addition, euros, libelleJourCourt,
       paiementActif: paiementDisponible(),
       mouvements: await mouvementsDe(client.id), taux: await tauxFidelite(),
       erreur: req.query.err || null, valeursEnvoi: {},
@@ -137,6 +149,24 @@ compteRouter.post('/compte/reservations/:id/annuler', exigerClient, verifierCsrf
       });
     }
     res.redirect('/compte?msg=' + encodeURIComponent('Réservation annulée.'));
+  } catch (err) { next(err); }
+});
+
+/** Une soirée ne s'annule pas depuis l'espace client : on envoie une
+ *  demande, et c'est le salon qui tranche. */
+compteRouter.post('/compte/soirees/:id/demander-annulation', exigerClient, verifierCsrf, async (req, res, next) => {
+  try {
+    const { reservation: r, erreur } = await demanderAnnulation(req.params.id, req.clientId, req.body.motif);
+    if (erreur) return res.redirect('/compte?err=' + encodeURIComponent(erreur));
+    const client = await une(`SELECT prenom, nom, telephone_saisi FROM clients WHERE id = $1`, [req.clientId]);
+    const titre = `Demande d'annulation — ${r.titre}`;
+    const detail = `${client.prenom} ${client.nom} · ${r.places} place${r.places > 1 ? 's' : ''} · ${quand(r.date, r.heure)}`
+      + `${r.annulation_motif ? ` · « ${r.annulation_motif} »` : ''} · ${client.telephone_saisi}`;
+    const lien = `/salon/evenements/${r.evenement_id}`;
+    await notifier({ type: 'annulation_reservation', titre, detail, lien });
+    await envoyerEmail({ a: contactInterne(), ...emailNotificationInterne({ titre, detail, lien }) });
+    res.redirect('/compte?msg=' + encodeURIComponent(
+      'Demande envoyée. Votre réservation reste valable jusqu\'à la réponse du restaurant.'));
   } catch (err) { next(err); }
 });
 

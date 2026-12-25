@@ -15,6 +15,12 @@
         Votre retrait est proche : cette commande ne pourra plus être annulée une fois payée.
       <% } %>
     </p>
+  <% } else if (typeof soiree !== 'undefined' && soiree) { %>
+    <h1>Régler vos places</h1>
+    <p class="lead">Votre carte est débitée maintenant, et vos places sont acquises.</p>
+    <p class="aide">
+      Une place ne s'annule pas en ligne : vous pouvez envoyer une demande d'annulation depuis votre espace, et le restaurant décide. En cas d'accord, des frais de 3 % (minimum 0,50 €) peuvent être retenus.
+    </p>
   <% } else { %>
     <h1>Régler l'addition</h1>
     <p class="lead">Le montant est débité tout de suite. Vous pouvez partir sans attendre.</p>

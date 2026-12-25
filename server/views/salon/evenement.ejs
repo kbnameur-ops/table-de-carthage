@@ -136,7 +136,7 @@
   <p class="vide">Aucune réservation pour l'instant.</p>
 <% } else { %>
   <div class="table-scroll"><table class="table-empilee">
-    <thead><tr><th>Client</th><th>Contact</th><th>Places</th><th>Total</th><th>Statut</th></tr></thead>
+    <thead><tr><th>Client</th><th>Contact</th><th>Places</th><th>Total</th><th>Statut</th><th>Annulation</th></tr></thead>
     <tbody>
       <% reservations.forEach(r => { %>
         <tr>
@@ -151,6 +151,32 @@
             <span class="badge badge--<%= r.statut === 'confirmee' || r.statut === 'honoree' ? 'confirmee' : r.statut === 'annulee' ? 'annulee' : 'apayer' %>">
               <%= r.statut === 'a_payer' ? 'à régler' : r.statut %>
             </span>
+          </td>
+          <td data-l="Annulation">
+            <% if (demandeEnAttente(r)) { %>
+              <p class="aide" style="margin:0 0 .4rem"><strong>Demandée par le client</strong><% if (r.annulation_motif) { %> : « <%= r.annulation_motif %> »<% } %></p>
+              <form method="post" action="/salon/soirees-reservations/<%= r.id %>/annulation"
+                    onsubmit="return confirm(event.submitter.dataset.confirme)">
+                <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                <div class="btn-row btn-row--serree" style="margin:0">
+                  <% if (r.payee_en_ligne) { %>
+                    <button type="submit" name="decision" value="accepter" class="btn btn--sm"
+                            data-confirme="Annuler et rembourser <%= euros(r.total_cents) %> ?">Accepter, tout rendre (<%= euros(r.total_cents) %>)</button>
+                    <button type="submit" name="decision" value="accepter_frais" class="btn btn--sm"
+                            data-confirme="Annuler et rembourser <%= euros(r.total_cents - fraisAnnulation(r.total_cents)) %> ?">Accepter avec frais (<%= euros(r.total_cents - fraisAnnulation(r.total_cents)) %>)</button>
+                  <% } else { %>
+                    <button type="submit" name="decision" value="accepter" class="btn btn--sm"
+                            data-confirme="Annuler cette réservation et remettre les places en vente ?">Accepter</button>
+                  <% } %>
+                  <button type="submit" name="decision" value="refuser" class="btn btn--ghost btn--sm"
+                          data-confirme="Refuser la demande et maintenir la réservation ?">Refuser</button>
+                </div>
+              </form>
+            <% } else if (r.rembourse_cents) { %>
+              <small><%= euros(r.rembourse_cents) %> remboursés</small>
+            <% } else if (r.statut === 'confirmee' && r.annulation_refusee_le) { %>
+              <small>Demande refusée</small>
+            <% } else { %>—<% } %>
           </td>
         </tr>
       <% }) %>
